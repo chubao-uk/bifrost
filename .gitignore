@@ -1,0 +1,17 @@
+/target/
+/web/node_modules/
+/web/dist/
+__pycache__/
+.DS_Store
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+/config.toml
+/backups/
+/logs/
+/attachments/
+/.bifrost/
+mcp_config.json
+cli-access/

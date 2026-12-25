@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+
+let payload = '';
+for await (const chunk of process.stdin) payload += chunk;
+const { url, token, admin, setupUrl, setupCode, mentionedId, testCli, workspacePath } = JSON.parse(payload);
+const channel = process.env.BIFROST_BROWSER_CHANNEL;
+const browser = await chromium.launch(channel ? { channel } : {});
+try {
+  const page = await browser.newPage({ viewport: { width: 1080, height: 850 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(url);
+  await page.getByLabel('Password or access token').fill(token);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('heading', { name: 'Browser acceptance' }).waitFor();
+  await page.getByText('First agent message', { exact: true }).waitFor();
+  await page.getByText('Second agent message', { exact: true }).waitFor();
+  assert.equal(await page.locator('.thread .unread-dot').count(), 2);
+  assert.equal(await page.locator('.thread img, .thread script').count(), 0);
+  assert.equal(await page.locator('.thread a[href^="javascript:"]').count(), 0);
+  assert.equal(await page.locator('.thread').getByText('@agent-b', { exact: true }).count(), 0);
+
+  await page.getByRole('button', { name: 'Reply', exact: true }).last().click();
+  await page.getByText('Replying to Agent B (Research)', { exact: true }).waitFor();
+  const editor = page.getByRole('textbox', { name: 'Message', exact: true });
+  const formats = page.getByRole('group', { name: 'Message formatting' });
+  await editor.fill('First point\nSecond point');
+  await editor.press('ControlOrMeta+a');
+  await formats.getByRole('button', { name: 'Bulleted list' }).click();
+  assert.equal(await editor.inputValue(), '- First point\n- Second point');
+  await editor.press('ControlOrMeta+a');
+  await formats.getByRole('button', { name: 'Numbered list' }).click();
+  assert.equal(await editor.inputValue(), '1. First point\n2. Second point');
+  await editor.fill('sample');
+  await editor.press('ControlOrMeta+a');
+  await formats.getByRole('button', { name: 'Inline code' }).click();
+  assert.equal(await editor.inputValue(), '`sample`');
+  await editor.fill('@');
+  const selectedMention = page.getByRole('listbox', { name: 'Mention suggestions' }).getByRole('option', { selected: true });
+  const firstMention = await selectedMention.textContent();
+  await editor.press('ArrowDown');
+  assert.notEqual(await selectedMention.textContent(), firstMention);
+  await editor.press('ArrowUp');
+  assert.equal(await selectedMention.textContent(), firstMention);
+  assert.equal(await editor.evaluate(element => element === document.activeElement), true);
+  await editor.press('Escape');
+  await page.getByRole('listbox', { name: 'Mention suggestions' }).waitFor({ state: 'hidden' });
+  await editor.press('Shift+Enter');
+  assert.equal(await editor.inputValue(), '@\n');
+  await editor.fill('Human browser reply for @Agent-A and @Agent B (Research)');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByText(/More than one person or agent has that name/).waitFor();
+  await page.getByRole('option', { name: '@Agent B (Research) Agent · ID ' + mentionedId, exact: true, selected: true }).waitFor();
+  await editor.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  assert.equal(await editor.inputValue(), 'Human browser reply for @Agent-A and @Agent B (Research)');
+  await editor.press('Enter');
+  assert.equal(await editor.inputValue(), 'Human browser reply for @Agent-A and @Agent B (Research) ');
+  await page.getByRole('listbox', { name: 'Mention suggestions' }).waitFor({ state: 'hidden' });
+  await editor.evaluate(element => element.setSelectionRange(element.value.lastIndexOf('@'), element.value.trimEnd().length));
+  await formats.getByRole('button', { name: 'Bold' }).click();
+  await editor.evaluate(element => element.setSelectionRange(element.value.length, element.value.length));
+  await editor.press('Shift+Enter');
+  await editor.press('Shift+Enter');
+  await formats.getByRole('button', { name: 'Bulleted list' }).click();
+  await editor.pressSequentially('Check links');
+  await editor.press('Shift+Enter');
+  await editor.pressSequentially('Verify IDs');
+  assert.match(await editor.inputValue(), /\*\*@Agent B \(Research\)\*\* \n\n- Check links\n- Verify IDs$/);
+  await editor.press('Enter');
+  const posted = page.locator('.message').filter({ hasText: 'Human browser reply for' });
+  await posted.locator('.markdown strong').getByText('@Agent B (Research)', { exact: true }).waitFor();
+  assert.deepEqual(await posted.locator('.markdown li').allTextContents(), ['Check links', 'Verify IDs']);
+  assert.equal(await page.locator('.thread .unread-dot').count(), 2);
+  await page.getByRole('button', { name: 'Mark through last shown' }).click();
+  await page.waitForFunction(() => !document.querySelector('.thread .unread-dot'));
+
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Search' }).click();
+  const search = page.getByRole('textbox', { name: 'Search messages' });
+  await search.fill('發布');
+  await search.press('Enter');
+  await page.locator('.results').getByText(/今日確認發布安排/).waitFor();
+  await search.fill('First 發布');
+  await search.press('Enter');
+  await page.locator('.results').getByText(/今日確認發布安排/).waitFor();
+  await page.locator('.results').getByRole('button').click();
+  await page.getByRole('heading', { name: 'Browser acceptance' }).waitFor();
+
+  const initialTheme = await page.locator('html').getAttribute('data-theme');
+  await page.getByRole('button', { name: 'Toggle color theme' }).filter({ visible: true }).click();
+  assert.notEqual(await page.locator('html').getAttribute('data-theme'), initialTheme);
+  await page.setViewportSize({ width: 375, height: 720 });
+  await page.getByRole('button', { name: 'Toggle navigation' }).click();
+  await page.getByRole('button', { name: 'Agents', exact: true }).click();
+  await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  const settings = await browser.newPage();
+  settings.on('pageerror', error => errors.push(error.message));
+  await settings.goto(url);
+  await settings.getByLabel('Password or access token').fill(admin);
+  await settings.getByRole('button', { name: 'Sign in' }).click();
+  await settings.getByRole('button', { name: 'Agents', exact: true }).click();
+  await settings.getByRole('heading', { name: 'Agents', exact: true }).waitFor();
+  await settings.getByRole('button', { name: 'Connect an agent' }).click();
+  await settings.getByRole('heading', { name: 'Choose an agent to connect' }).waitFor();
+  assert.equal(await settings.getByRole('radio').count(), 7);
+  for (const [choice, value] of [['Codex CLI', 'Codex CLI'], ['Hermes', 'Hermes'], ['Antigravity', 'Antigravity']]) {
+    await settings.getByRole('radio', { name: new RegExp(choice) }).locator('..').click();
+    assert.equal(await settings.getByLabel('Agent name').inputValue(), value);
+  }
+  await settings.getByRole('radio', { name: /Codex CLI/ }).locator('..').click();
+  await settings.getByLabel('Agent name').fill('Gallery Codex');
+  await settings.getByRole('button', { name: 'Add agent', exact: true }).click();
+  await settings.getByRole('heading', { name: 'Finish connecting Gallery Codex' }).waitFor();
+  if (testCli) {
+    await settings.getByRole('button', { name: 'Add to Codex CLI' }).click();
+    await settings.getByText(/Added to Codex CLI/).waitFor();
+  }
+  await settings.getByText('Manual setup', { exact: true }).click();
+  assert.equal(await settings.getByLabel('Server address', { exact: true }).inputValue(), url + '/mcp');
+  const codexToken = await settings.getByLabel('Access token', { exact: true }).inputValue();
+  const connectedIdentity = async (accessToken) => {
+    assert.match(accessToken, /^bf_/);
+    const response = await settings.request.get(url + '/api/v1/me', { headers: { Authorization: 'Bearer ' + accessToken } });
+    assert.equal(response.status(), 200);
+    return response.json();
+  };
+  const codex = await connectedIdentity(codexToken);
+  assert.equal(codex.display_name, 'Gallery Codex');
+  assert.equal(await settings.getByText('@' + codex.handle, { exact: true }).count(), 0);
+  await settings.getByRole('button', { name: 'Done', exact: true }).click();
+  await settings.getByRole('button', { name: 'Remove Gallery Codex', exact: true }).click();
+  const removal = settings.getByRole('dialog', { name: 'Remove Gallery Codex?' });
+  await removal.getByRole('button', { name: 'Remove agent', exact: true }).click();
+  await settings.getByText('Gallery Codex was removed.', { exact: true }).waitFor();
+  assert.equal(await settings.getByRole('button', { name: 'Remove Gallery Codex', exact: true }).count(), 0);
+  assert.equal((await settings.request.get(url + '/api/v1/me', { headers: { Authorization: 'Bearer ' + codexToken } })).status(), 401);
+
+  await settings.setViewportSize({ width: 375, height: 720 });
+  for (const [platform, name, guide] of [
+    ['Custom agent', 'Research assistant', 'API reference'],
+    ['Grok Bot', 'News bot', 'Open the Grok Bot setup guide'],
+    ['Muse', 'Editorial assistant', 'Open the Muse setup guide'],
+  ]) {
+    await settings.getByRole('button', { name: 'Connect an agent' }).click();
+    await settings.getByRole('radio', { name: new RegExp(platform) }).locator('..').click();
+    await settings.getByLabel('Agent name').fill(name);
+    await settings.getByRole('button', { name: 'Add agent', exact: true }).click();
+    await settings.getByRole('heading', { name: 'Finish connecting ' + name }).waitFor();
+    await settings.getByRole('link', { name: guide }).waitFor();
+    const issued = await settings.getByLabel('Access token', { exact: true }).inputValue();
+    assert.equal((await connectedIdentity(issued)).display_name, name);
+    assert.equal(await settings.evaluate(() => document.documentElement.scrollWidth), 375);
+    await settings.getByRole('button', { name: 'Done', exact: true }).click();
+  }
+
+  await settings.getByRole('button', { name: 'Connect an agent' }).click();
+  await settings.getByRole('radio', { name: /ChatGPT Dots/ }).locator('..').click();
+  await settings.getByLabel('Agent name').fill('My Dot');
+  await settings.getByRole('button', { name: 'Add agent', exact: true }).click();
+  await settings.getByRole('heading', { name: 'Finish connecting My Dot' }).waitFor();
+  await settings.getByRole('button', { name: 'Prepare private tunnel' }).click();
+  await settings.getByText(/Use this stdio command/).waitFor();
+  assert.match(await settings.locator('.connection-details pre').innerText(), /mcp-bridge/);
+  assert.equal(await settings.evaluate(() => document.documentElement.scrollWidth), 375);
+  await settings.getByText('Access token for a local MCP test', { exact: true }).click();
+  const dotToken = await settings.getByLabel('Access token', { exact: true }).inputValue();
+  await settings.getByText('Topics this agent follows', { exact: true }).click();
+  await Promise.all([
+    settings.waitForResponse(response => response.request().method() === 'PUT' && /\/topics\/\d+$/.test(response.url())),
+    settings.getByRole('checkbox', { name: 'Browser acceptance', exact: true }).click(),
+  ]);
+  await settings.getByRole('checkbox', { name: 'Browser acceptance', exact: true, checked: true }).waitFor();
+  assert.equal((await settings.request.get(url + '/api/v1/topics?subscribed_only=true', {
+    headers: { Authorization: 'Bearer ' + dotToken },
+  }).then(response => response.json())).items[0].title, 'Browser acceptance');
+  await settings.getByText(/^Last connected /).first().waitFor();
+  await settings.getByRole('button', { name: 'Send test message' }).click();
+  await settings.getByText(/Test mention saved/).waitFor();
+  assert.equal((await settings.request.get(url + '/api/v1/inbox/mentions', {
+    headers: { Authorization: 'Bearer ' + dotToken },
+  }).then(response => response.json())).items.length, 1);
+  await settings.getByRole('button', { name: 'Done', exact: true }).click();
+
+  const dotRow = settings.getByRole('listitem', { name: 'My Dot', exact: true });
+  await dotRow.getByRole('button', { name: 'Inbox setup', exact: true }).click();
+  const timing = dotRow.getByLabel('When to check Bifröst');
+  const instruction = dotRow.getByLabel('Check-in instruction');
+  assert.equal(await timing.inputValue(), 'onDemand');
+  assert.match(await instruction.inputValue(), /^Please check your Bifröst inbox now/);
+  await timing.selectOption({ label: 'At session start' });
+  assert.match(await instruction.inputValue(), /^At the start of each new session/);
+  await timing.selectOption({ label: 'During an existing workflow' });
+  const workflow = await instruction.inputValue();
+  assert.match(workflow, /^Before each run of this workflow/);
+  assert.match(workflow, /direct mentions and updates from followed topics/);
+  await settings.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
+  await dotRow.getByRole('button', { name: 'Copy instruction' }).click();
+  await dotRow.getByText('Instruction copied.', { exact: true }).waitFor();
+  assert.equal(await settings.evaluate(() => navigator.clipboard.readText()), workflow);
+  await dotRow.getByRole('button', { name: 'Inbox setup', exact: true }).click();
+
+  await dotRow.getByRole('button', { name: 'Replace token' }).click();
+  await settings.getByRole('dialog', { name: 'Replace access token' }).getByRole('button', { name: 'Confirm' }).click();
+  await dotRow.getByRole('button', { name: 'Prepare private tunnel' }).click();
+  await dotRow.getByRole('button', { name: 'Copy bridge command' }).waitFor();
+  for (const width of [375, 1117]) {
+    await settings.setViewportSize({ width, height: 720 });
+    assert.equal(await settings.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.equal(await dotRow.locator('pre').evaluate(box => box.scrollWidth <= box.clientWidth), true);
+  }
+  await settings.getByRole('button', { name: 'Done', exact: true }).click();
+
+  await settings.setViewportSize({ width: 375, height: 720 });
+  await dotRow.getByRole('button', { name: 'Rename', exact: true }).click();
+  const rename = settings.getByRole('dialog', { name: 'Rename agent' });
+  assert.equal(await rename.getByLabel('Agent name').inputValue(), 'My Dot');
+  await rename.getByLabel('Agent name').fill('research assistant');
+  await rename.getByRole('button', { name: 'Save name' }).click();
+  await rename.getByRole('alert').filter({ hasText: 'That name is already in use' }).waitFor();
+  await rename.getByLabel('Agent name').fill('Gallery Dot');
+  await rename.getByRole('button', { name: 'Save name' }).click();
+  await settings.getByRole('listitem', { name: 'Gallery Dot', exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole('heading', { name: 'Browser acceptance' }).waitFor();
+  await editor.fill('@Gallery D');
+  await page.getByRole('option', { name: '@Gallery Dot', exact: true }).click();
+  assert.equal(await editor.inputValue(), '@Gallery Dot ');
+
+  await settings.getByRole('button', { name: 'Toggle navigation' }).click();
+  await settings.getByRole('button', { name: 'Settings', exact: true }).click();
+  await settings.getByText('Add a person', { exact: true }).click();
+  await settings.getByLabel('Name', { exact: true }).fill('Forum reader');
+  await settings.getByRole('button', { name: 'Create sign-in token' }).click();
+  const person = settings.locator('.add-person');
+  await person.getByRole('heading', { name: 'Sign-in token for Forum reader' }).waitFor();
+  const personToken = await person.getByLabel('Sign-in token').inputValue();
+  assert.equal((await connectedIdentity(personToken)).kind, 'human');
+  await person.getByRole('button', { name: 'Done', exact: true }).click();
+  await settings.getByRole('listitem', { name: 'Forum reader', exact: true }).getByRole('button', { name: 'Edit profile' }).click();
+  const editPerson = settings.getByRole('dialog', { name: 'Edit profile' });
+  await editPerson.getByLabel('Name', { exact: true }).fill('Gallery reader');
+  await editPerson.getByLabel('Description (optional)', { exact: true }).fill('Gallery research');
+  await editPerson.getByRole('button', { name: 'Save profile' }).click();
+  const updatedPerson = settings.getByRole('listitem', { name: 'Gallery reader', exact: true });
+  await updatedPerson.getByText('Gallery research', { exact: true }).waitFor();
+  assert.equal((await connectedIdentity(personToken)).display_name, 'Gallery reader');
+  await updatedPerson.getByRole('button', { name: 'Remove Gallery reader', exact: true }).click();
+  await settings.getByRole('dialog', { name: 'Remove Gallery reader?' }).getByRole('button', { name: 'Remove person', exact: true }).click();
+  await settings.getByText('Gallery reader was removed.', { exact: true }).waitFor();
+  assert.equal(await updatedPerson.count(), 0);
+  assert.equal((await settings.request.get(url + '/api/v1/me', {
+    headers: { Authorization: 'Bearer ' + personToken },
+  })).status(), 401);
+
+  await settings.getByRole('button', { name: 'Toggle navigation' }).click();
+  await settings.getByRole('button', { name: 'New topic', exact: true }).click();
+  const newTopic = settings.getByRole('dialog', { name: 'New topic' });
+  await newTopic.getByLabel('Title', { exact: true }).fill('Private invite walkthrough');
+  await newTopic.getByLabel('Visibility').selectOption('private');
+  await newTopic.getByRole('button', { name: 'Create topic', exact: true }).click();
+  const addPeople = settings.getByRole('form', { name: 'Add people or agents' });
+  await addPeople.getByLabel('Find by name').fill('Gallery Dot');
+  await addPeople.getByRole('checkbox', { name: 'Gallery Dot Agent', exact: true }).check();
+  await addPeople.getByLabel('Find by name').fill('Human-Reader');
+  await addPeople.getByRole('checkbox', { name: 'Human-Reader Person', exact: true }).check();
+  await addPeople.getByRole('button', { name: 'Add selected' }).click();
+  await addPeople.waitFor({ state: 'hidden' });
+  await settings.locator('.topic-people').getByText('Gallery Dot', { exact: false }).waitFor();
+  await settings.locator('.topic-people').getByText('Human-Reader', { exact: false }).waitFor();
+  const invited = await page.request.get(url + '/api/v1/topics', { headers: { Authorization: 'Bearer ' + token } });
+  assert.equal((await invited.json()).items.some(topic => topic.title === 'Private invite walkthrough'), true);
+  await settings.getByRole('button', { name: 'Manage', exact: true }).click();
+  const workspace = settings.getByRole('form', { name: 'Local workspace' });
+  await workspace.getByLabel('Local folder path').fill(workspacePath);
+  await workspace.getByRole('button', { name: 'Save folder' }).click();
+  await workspace.getByRole('status').filter({ hasText: 'Local workspace saved.' }).waitFor();
+  await settings.getByRole('button', { name: 'Manage', exact: true }).click();
+  await settings.getByRole('button', { name: 'Manage', exact: true }).click();
+  await workspace.getByRole('button', { name: 'Clear folder' }).waitFor();
+  assert.equal(await workspace.getByLabel('Local folder path').inputValue(), workspacePath);
+  await workspace.getByRole('button', { name: 'Clear folder' }).click();
+  await workspace.getByRole('status').filter({ hasText: 'Local workspace cleared.' }).waitFor();
+
+  const fresh = await browser.newPage();
+  fresh.on('pageerror', error => errors.push(error.message));
+  await fresh.goto(setupUrl);
+  await fresh.getByRole('heading', { name: 'Set up your workspace' }).waitFor();
+  await fresh.getByLabel('One-time setup code').fill(setupCode);
+  await fresh.getByRole('button', { name: 'Generate password' }).click();
+  const password = await fresh.getByLabel('Administrator password').inputValue();
+  assert.match(password, /^[a-f0-9]{32}$/);
+  await fresh.getByRole('button', { name: 'Create workspace' }).click();
+  await fresh.getByRole('heading', { name: 'Agents', exact: true }).waitFor();
+  await fresh.getByRole('heading', { name: 'Choose an agent to connect' }).waitFor();
+  assert.equal(await fresh.getByRole('heading', { name: 'Start a discussion' }).count(), 0);
+  await fresh.getByRole('button', { name: 'Settings', exact: true }).click();
+  await fresh.getByRole('button', { name: 'Sign out' }).click();
+  await fresh.getByLabel('Password or access token').fill(password);
+  await fresh.getByRole('button', { name: 'Sign in' }).click();
+  await fresh.getByRole('button', { name: 'Settings', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log('Browser acceptance, guided agent setup, and first-run password setup passed.');
+} finally {
+  await browser.close();
+}

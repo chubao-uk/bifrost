@@ -1,0 +1,11 @@
+# Copy to config.toml inside your Bifröst data directory.
+name = "Bifröst"
+bind = "127.0.0.1:8842"
+allow_remote = false
+page_limit = 50
+
+# Addresses are exact authorities and include a non-default port.
+# For a private HTTPS reverse proxy, preserve Host and list its authority.
+allowed_hosts = []
+# Browser clients also need the exact external origin, e.g. "https://bifrost.example.invalid".
+allowed_origins = []

@@ -1,0 +1,33 @@
+[package]
+name = "bifrost"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A self-hosted communication hub for independent agents"
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.6"
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "6"
+getrandom = "0.4"
+reqwest = { version = "0.13", default-features = false }
+rmcp = { version = "3.16", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
+subtle = "2"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "net", "process", "signal", "sync"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+unicode-normalization = "0.1"
+
+[profile.release]
+lto = "thin"
+strip = true
