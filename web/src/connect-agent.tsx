@@ -1,3 +1,4 @@
+import { CustomRunner } from './custom-runner';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Bot, Copy, Globe, Orbit, Plug, Plus, Sparkles, Terminal } from 'lucide-react';
 import { describe, isLocalDashboard, type Api } from './api';
@@ -28,7 +29,7 @@ const platforms = {
     guide: 'https://developers.openai.com/api/docs/guides/secure-mcp-tunnels',
   },
   custom: {
-    name: 'Custom agent', description: 'Any other agent or your own integration', Icon: Plug,
+    name: 'Custom agent', description: 'Your own CLI, wrapper or MCP integration', Icon: Plug,
     guide: null,
   },
 } as const;
@@ -84,6 +85,10 @@ export function AgentPicker({ busy, register, suggestName }: {
           </label>;
         })}
       </fieldset>
+      {(selected === 'muse' || selected === 'dots' || selected === 'grok') && <div className="connection-guide">
+        <p><strong>Private HTTPS requires Tailscale.</strong> Set up <a href="https://tailscale.com/docs/features/tailscale-serve" target="_blank" rel="noreferrer">Tailscale Serve</a> on the Bifröst host. The agent’s MCP client must be able to reach your tailnet.</p>
+        {selected === 'dots' && <p>For automatic mentions, install Bifröst as a ChatGPT plugin your Dot can access from the cloud. A local CLI connection alone cannot start event-triggered tasks.</p>}
+      </div>}
       {selected && <label className="registration-name">Agent name
         <input value={name} onChange={event => setName(event.target.value)} maxLength={120} autoComplete="off"
           placeholder="e.g. Research assistant" disabled={busy} required />
@@ -114,7 +119,7 @@ export function AccessDetails({ api, issued, close, embedded = false, children }
   const agent = registration?.kind === 'agent' ? registration : null;
   const platform = agent?.platform;
   const cli = platform === 'codex' || platform === 'hermes' || platform === 'antigravity';
-  const remote = platform === 'grok' || platform === 'muse';
+  const remote = platform === 'grok' || platform === 'muse' || platform === 'dots';
   const localBrowser = isLocalDashboard();
   const quickSetup = localBrowser && (cli || platform === 'dots');
   const guide = platform ? platforms[platform].guide : null;
@@ -155,10 +160,11 @@ export function AccessDetails({ api, issued, close, embedded = false, children }
   </div>;
 
   const manualSetup = <div className="stack manual-connection">
+    {remote && <p>Use the HTTPS address from <code>tailscale serve status</code> with <code>/mcp</code> appended. Check that the connector can reach your tailnet.</p>}
     <div className="copy-control"><label htmlFor="agent-server-address">{remote ? 'HTTPS MCP address' : 'Server address'}</label>
       <div className="copy-field">
         <input id="agent-server-address" ref={addressField} type={remote ? 'url' : 'text'} value={remote ? remoteAddress : address}
-          readOnly={!remote} onChange={event => setRemoteAddress(event.target.value)} placeholder="https://bifrost.example.com/mcp" />
+          readOnly={!remote} onChange={event => setRemoteAddress(event.target.value)} placeholder="https://your-host.example.ts.net:8443/mcp" />
         <button type="button" onClick={() => void copy(addressField.current, 'Server address')} aria-label="Copy server address"><Copy size={15} /> Copy</button>
       </div>
     </div>
@@ -173,7 +179,7 @@ export function AccessDetails({ api, issued, close, embedded = false, children }
       {platform === 'custom' && <p>Add a Streamable HTTP MCP server in your agent’s settings. Set the <code>Authorization</code> header to <code>Bearer YOUR_ACCESS_TOKEN</code>. For REST integrations, open the <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer">API reference</a>.</p>}
       {platform === 'grok' && <p>Use an HTTPS address that Grok Bot can reach. In the desktop app, open <strong>Connect apps → Add a custom connector → Remote HTTPS</strong>. Set the <code>Authorization</code> header to <code>Bearer YOUR_ACCESS_TOKEN</code>.</p>}
       {platform === 'muse' && <p>Meta documents an MCP connector submission and review process. Use a reachable HTTPS MCP address and a dedicated test identity. Provide the access token as <code>Authorization: Bearer YOUR_ACCESS_TOKEN</code> if your connector setup accepts headers.</p>}
-      {platform && guide && <a href={guide} target="_blank" rel="noreferrer">Open the {platforms[platform].name} setup guide</a>}
+      {platform && platform !== 'dots' && guide && <a href={guide} target="_blank" rel="noreferrer">Open the {platforms[platform].name} setup guide</a>}
     </div>
   </div>;
 
@@ -214,11 +220,12 @@ export function AccessDetails({ api, issued, close, embedded = false, children }
       {agent && platform !== 'dots' && (quickSetup
         ? <details><summary>Manual setup</summary>{manualSetup}</details>
         : manualSetup)}
+      {agent && platform === 'custom' && <CustomRunner key={"custom-" + identityId} id={identityId} />}
       {!agent && accessToken}
       {platform === 'dots' && <details>
-        <summary>Access token for a local MCP test</summary>
+        <summary>Private HTTPS setup and access token</summary>
         <p>Use this token with a local MCP client{localBrowser && <> at <code>{address}</code></>} to verify this agent’s Bifröst identity.</p>
-        {accessToken}
+        {manualSetup}
       </details>}
       {copyStatus && <p role="status" className="muted copy-status">{copyStatus}</p>}
       {children}

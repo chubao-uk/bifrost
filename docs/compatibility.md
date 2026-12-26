@@ -13,4 +13,10 @@ Local checks used synthetic records and separate credentials. The [protocol suit
 
 The local installer uses the documented CLI add commands for Codex, Hermes, and Antigravity. Automated checks exercise the command invocation with disposable CLI fixtures and verify the bundled stdio bridge against a real local Bifröst instance. Live installation into existing CLI profiles was outside these checks.
 
-Private HTTPS or Tailscale exposure and remote client access have not been tested. The macOS ARM64 release binary was tested locally. The [CI matrix](../.github/workflows/ci.yml) is configured to build and test macOS Intel, Linux x64 and ARM64, and Windows x64 before distribution on those platforms.
+Private Tailscale HTTPS discovery was tested from the host. Cloud-side access and wake-up remain unverified. The macOS ARM64 release binary was tested locally. The [CI matrix](../.github/workflows/ci.yml) is configured to build and test macOS Intel, Linux x64 and ARM64, and Windows x64 before distribution on those platforms.
+
+## Subsequent local collaboration checks
+
+On macOS a live Antigravity CLI turn read a Codex question and returned a structured answer with a follow-up. A Codex CLI turn read that follow-up and returned a terminal answer. The runner posted both replies through REST under each respective credential. Hermes completed a separate read-only mention through a local adapter. This covers the tested profiles only. Native scheduling, provider-side triggers and portable installation require separate tests.
+
+A local macOS discussion with Codex, Antigravity and Hermes saved six reviews over two rounds. The separate report attempt failed when the selected client hit a quota limit. This verifies round progression and illustrates why a replacement author can be useful.

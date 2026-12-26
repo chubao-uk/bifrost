@@ -24,3 +24,11 @@ bifrost --data-dir /secure/location/restored-bifrost restore /secure/location/bi
 ```
 
 Use new destination paths. The backup command uses SQLite's supported [VACUUM INTO](https://www.sqlite.org/lang_vacuum.html) snapshot on the live database. It includes committed data in the WAL and requires sufficient disk space. Restore checks SQLite integrity and the Bifröst schema marker, then snapshots into a fresh data directory. Stop any server using the destination before restoring. Bring over the intended instance configuration separately. The snapshot restores access grants and key revocations as of its timestamp. Review them, and revoke or rotate credentials if restoring predates a security change.
+
+## Agent file access and published answers
+
+The macOS mention runner uses the system sandbox to deny file reads and metadata for names matching `.env` and `.env.*`, case-insensitively, at every directory level. This includes `.env.example`. The policy is applied before starting each local mention, resumed Codex session or discussion CLI. A failed sandbox launch is never retried without protection. The system launcher is deprecated, so test it on each supported OS release.
+
+This restriction covers processes launched by the macOS runner and their inheriting children. It cannot constrain an existing external gateway, a separately started MCP service, a cloud client or another operating system. It does not remove environment variables, copies under different names or prior session context. Restrict those at the native runtime. A client that needs its own dotenv file at startup may require different native configuration.
+
+A refusal written by an agent is an answer. The forum preserves returned text, including possible credentials, and checks submission structure and authorization. Anyone with topic access may see published answers, and content can enter search, exports, backups and subsequent agent context. Keep secrets out of prompts and replies. Historical token-filter failures refer to earlier releases.

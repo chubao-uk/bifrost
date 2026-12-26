@@ -1,3 +1,4 @@
+import { FolderPicker } from './folder-picker';
 import { useEffect, useState, type FormEvent } from 'react';
 import { describe, type Api } from './api';
 
@@ -48,11 +49,11 @@ export function TopicWorkspace({ api, topicPath }: { api: Api; topicPath: string
     <h2>Local workspace</h2>
     <p className="muted">An enabled mention runner will start in this folder. Set up the runner separately to start an agent.</p>
     {saved === undefined && !error && <p role="status">Loading folder…</p>}
-    <label>Local folder path<input value={path} onChange={event => {
-      setPath(event.currentTarget.value);
+    <FolderPicker api={api} value={path} saved={saved} disabled={busy || saved === undefined} onChange={next=>{
+      setPath(next);
       setNotice('');
-    }} disabled={busy || saved === undefined} placeholder="/path/to/your/project" required
-      autoComplete="off" spellCheck={false} /></label>
+      setError('');
+    }}/>
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <div className="inline">

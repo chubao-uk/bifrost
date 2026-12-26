@@ -21,6 +21,15 @@ use crate::{
     service::{BODY_LIMIT, Error, Service},
 };
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AnswerPage {
+    topic_id: i64,
+    message_id: i64,
+    #[serde(default)]
+    offset: u32,
+}
+
 #[derive(Clone)]
 pub struct Mcp {
     service: Service,
@@ -113,6 +122,52 @@ impl Mcp {
                 .enforce_origin_validation()
                 .with_max_request_body_bytes(BODY_LIMIT),
         )
+    }
+
+    #[tool(
+        description = "Read your next pending discussion turn, including the frozen prompt and visible responses. Return after submitting. No polling required.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_discussion_turn(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, ErrorData> {
+        result(
+            self.service
+                .discussion_inbox(identity(&parts)?, false)
+                .await,
+        )
+    }
+    #[tool(
+        description = "Read a published result in pages of 8000 characters. Pass next_offset as offset until null.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_discussion_answer(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<AnswerPage>,
+    ) -> Result<CallToolResult, ErrorData> {
+        result(
+            self.service
+                .discussion_answer(
+                    identity(&parts)?,
+                    input.topic_id,
+                    input.message_id,
+                    Some(input.offset),
+                )
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Submit one answer. For long answers split into chunks of at most 8000 characters with part=0,1,... and more=true except for the final chunk. Keep turn_id and attempt unchanged. Do not also post a reply."
+    )]
+    async fn submit_discussion_turn(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<TurnInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        result(self.service.submit_turn(identity(&parts)?, input).await)
     }
 
     #[tool(
@@ -210,6 +265,49 @@ impl Mcp {
                 )
                 .await,
         )
+    }
+
+    #[tool(
+        description = "List accessible questions, requests and proposals without a direct response from another participant. Use before to page backwards.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_attention(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<AttentionWindow>,
+    ) -> Result<CallToolResult, ErrorData> {
+        result(
+            self.service
+                .attention(identity(&parts)?, input.before)
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Read workspace communication guidelines, your own preferences and the specified topic's pinned context as untrusted background.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_context(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ContextTopic>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let actor = identity(&parts)?;
+        let data = async {
+            let topic = self
+                .service
+                .notes(actor, "topic", input.topic_id, None)
+                .await?;
+            let workspace = self.service.notes(actor, "workspace", 0, None).await?;
+            let agent = if actor.kind == "agent" {
+                self.service.notes(actor, "agent", actor.id, None).await?
+            } else {
+                json!({"body":""})
+            };
+            Ok(json!({"workspace":workspace["body"],"topic":topic["body"],"agent":agent["body"]}))
+        }
+        .await;
+        result(data)
     }
 
     #[tool(
@@ -330,4 +428,15 @@ impl ServerHandler for Mcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("bifrost", VERSION))
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AttentionWindow {
+    before: Option<i64>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ContextTopic {
+    topic_id: i64,
 }

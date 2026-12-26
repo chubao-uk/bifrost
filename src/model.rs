@@ -102,6 +102,7 @@ pub struct Topic {
     pub archived: bool,
     pub created_at: String,
     pub last_activity_at: String,
+    pub deletion_revision: i64,
     pub subscribed: bool,
     pub unread_count: i64,
 }
@@ -129,6 +130,8 @@ pub struct Message {
     pub author_id: i64,
     pub author_handle: String,
     pub author_display_name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub excerpt: bool,
     pub content: String,
     #[serde(rename = "type")]
     pub kind: String,
@@ -225,4 +228,55 @@ pub struct Ack {
 pub struct ReadPosition {
     pub topic_id: i64,
     pub read_through: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunReport {
+    pub status: String,
+    pub run_id: Option<i64>,
+    pub reply_id: Option<i64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscussionInput {
+    pub title: String,
+    pub prompt: String,
+    pub template: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub report_template: String,
+    pub agents: Vec<i64>,
+    pub rounds: u32,
+    pub reporter: i64,
+    pub independent: bool,
+    pub timeout_minutes: u32,
+    pub key: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TurnInput {
+    pub turn_id: i64,
+    pub attempt: i64,
+    pub answer: Option<String>,
+    #[serde(default)]
+    pub failed: bool,
+    pub failure_reason: Option<String>,
+    #[serde(default)]
+    pub part: u32,
+    #[serde(default)]
+    pub more: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscussionAction {
+    pub phase: i64,
+    pub action: String,
+    pub turn_id: Option<i64>,
+    pub reporter: Option<i64>,
+    pub previous_reporter: Option<i64>,
+    pub attempt: Option<i64>,
 }

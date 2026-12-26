@@ -109,6 +109,7 @@ pub fn router_with_setup(
                 .map(|host| format!("http://{host}")),
         );
     }
+    db.start_events();
     let mcp = Mcp::http(db.clone(), hosts.clone(), origins.clone());
     let app = App {
         db,
@@ -130,7 +131,14 @@ pub fn router_with_setup(
         .route("/auth/logout", post(logout))
         .route("/agents", get(agents))
         .route("/topics", get(topics).post(create_topic))
-        .route("/topics/{id}", get(topic))
+        .route("/local/folders", post(browse_folders))
+        .route("/local/topics", post(create_local_topic))
+        .route("/topics/{id}", get(topic).delete(delete_topic))
+        .route(
+            "/topics/{id}/messages/{mid}",
+            axum::routing::delete(delete_message),
+        )
+        .route("/topics/{id}/mention-status", post(mention_status))
         .route("/topics/{id}/participants", get(participants))
         .route("/topics/{id}/messages", get(history).post(send))
         .route("/topics/{id}/subscribe", post(subscribe))
@@ -149,6 +157,21 @@ pub fn router_with_setup(
         .route("/inbox", get(inbox))
         .route("/inbox/unread", get(counts))
         .route("/inbox/mentions", get(mentions))
+        .route(
+            "/topics/{id}/discussions",
+            get(discussions).post(start_discussion),
+        )
+        .route("/discussions/{root}/control", post(control_discussion))
+        .route("/topics/{id}/messages/{mid}/answer", get(discussion_answer))
+        .route("/discussions/submit", post(submit_turn))
+        .route("/runner/discussion", post(claim_turn))
+        .route("/attention", get(attention))
+        .route("/notes/{scope}/{target}", get(notes).put(save_notes))
+        .route("/admin/active-runs", get(active_runs))
+        .route("/admin/activity", get(activity))
+        .route("/admin/activity/{id}/retry", post(retry_run))
+        .route("/admin/runners/{id}", put(pause_runner))
+        .route("/runner/messages/{id}", post(report_run))
         .route("/inbox/mentions/wait", get(wait_for_mention))
         .route("/inbox/ack", post(ack))
         .route("/search", get(search))
@@ -320,7 +343,78 @@ async fn authenticate(
     request.headers_mut().remove(header::AUTHORIZATION);
     request.extensions_mut().insert(actor);
     request.extensions_mut().insert(AuthenticatedKey(key));
+    if request.uri().path() == "/mcp"
+        && request.method() == Method::POST
+        && request.extensions().get::<Identity>().is_some_and(|actor| {
+            actor.kind == "agent" && actor.platform.as_deref() == Some("ChatGPT Dots")
+        })
+    {
+        return dots_mcp(app, request, next).await;
+    }
     Ok(next.run(request).await)
+}
+
+async fn dots_mcp(app: App, request: Request, next: Next) -> Result<Response, Error> {
+    use axum::body::{Body, to_bytes};
+    use serde_json::Value;
+    let (parts, body) = request.into_parts();
+    let bytes = to_bytes(body, BODY_LIMIT)
+        .await
+        .map_err(|_| Error::Invalid("MCP body too large"))?;
+    let req: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let method = req["method"].as_str().unwrap_or_default();
+    if method.starts_with("events/") {
+        let id = &req["id"];
+        if req["jsonrpc"] != "2.0"
+            || !(id.is_string() || id.is_number())
+            || parts.headers.get("mcp-method").is_some_and(|v| v != method)
+            || !parts
+                .headers
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|h| h.as_bytes().starts_with(b"application/json"))
+        {
+            return Err(Error::Invalid("Invalid MCP event request"));
+        }
+        let actor = parts
+            .extensions
+            .get::<Identity>()
+            .ok_or(Error::Unauthorized)?;
+        let key = parts
+            .extensions
+            .get::<AuthenticatedKey>()
+            .ok_or(Error::Unauthorized)?;
+        let result = app
+            .db
+            .event_call(actor.id, key.0, method, &req["params"])
+            .await;
+        let response = match result {
+            Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+            Err((code, message)) => {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+            }
+        };
+        return Ok(Json(response).into_response());
+    }
+    let response = next
+        .run(Request::from_parts(parts, Body::from(bytes)))
+        .await;
+    if !matches!(method, "initialize" | "server/discover") || !response.status().is_success() {
+        return Ok(response);
+    }
+    let (mut parts, body) = response.into_parts();
+    let bytes = to_bytes(body, BODY_LIMIT)
+        .await
+        .map_err(|_| Error::Internal)?;
+    if let Ok(mut value) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(caps) = value
+            .pointer_mut("/result/capabilities")
+            .and_then(Value::as_object_mut)
+    {
+        caps.insert("events".into(), json!({}));
+        parts.headers.remove(header::CONTENT_LENGTH);
+        return Ok(Response::from_parts(parts, Body::from(value.to_string())));
+    }
+    Ok(Response::from_parts(parts, Body::from(bytes)))
 }
 
 struct Input<T>(T);
@@ -683,6 +777,106 @@ async fn get_topic_workspace(
     ))
 }
 
+async fn canonical_folder(path: PathBuf) -> Result<String, Error> {
+    if !path.is_absolute() {
+        return Err(Error::Invalid(
+            "Choose an absolute folder on this computer.",
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        path.canonicalize()
+            .ok()
+            .filter(|p| p.is_dir())
+            .ok_or(Error::Invalid(
+                "This folder is no longer accessible. Choose another folder.",
+            ))?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| Error::Invalid("The folder path must use valid Unicode."))
+    })
+    .await
+    .map_err(|_| Error::Internal)?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalTopic {
+    topic: NewTopic,
+    path: String,
+}
+
+async fn create_local_topic(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Input(input): Input<LocalTopic>,
+) -> Result<(StatusCode, Json<Topic>), Error> {
+    if !actor.admin || !direct_local_request(&app, peer, &headers) || !same_local_origin(&headers)?
+    {
+        return Err(Error::Forbidden);
+    }
+    let path = canonical_folder(PathBuf::from(input.path)).await?;
+    let topic = app
+        .db
+        .create_topic_with_folder(&actor, input.topic, Some(&path))
+        .await?;
+    Ok((StatusCode::CREATED, Json(topic)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowseFolders {
+    path: Option<PathBuf>,
+    #[serde(default)]
+    offset: usize,
+}
+
+async fn browse_folders(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Input(input): Input<BrowseFolders>,
+) -> Api<serde_json::Value> {
+    if !actor.admin || !direct_local_request(&app, peer, &headers) || !same_local_origin(&headers)?
+    {
+        return Err(Error::Forbidden);
+    }
+    let path = canonical_folder(
+        input
+            .path
+            .or_else(dirs::home_dir)
+            .ok_or(Error::Invalid("Home folder unavailable."))?,
+    )
+    .await?;
+    tokio::task::spawn_blocking(move || {
+        let directory = std::path::Path::new(&path);
+        let entries = std::fs::read_dir(directory)
+            .map_err(|_| Error::Invalid("Cannot browse this folder."))?;
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        names.sort_by_cached_key(|name| name.to_lowercase());
+        const PAGE: usize = 200;
+        let next = input.offset.saturating_add(PAGE);
+        let folders: Vec<_> = names
+            .iter()
+            .skip(input.offset)
+            .take(PAGE)
+            .map(|name| json!({"name":name,"path":directory.join(name)}))
+            .collect();
+        Ok(Json(
+            json!({"path":path,"parent":directory.parent(),"folders":folders,
+            "next":(next<names.len()).then_some(next)}),
+        ))
+    })
+    .await
+    .map_err(|_| Error::Internal)?
+}
+
 async fn save_topic_workspace(
     State(app): State<App>,
     Extension(actor): Extension<Identity>,
@@ -695,26 +889,7 @@ async fn save_topic_workspace(
     {
         return Err(Error::Forbidden);
     }
-    let path = PathBuf::from(input.path);
-    if !path.is_absolute() {
-        return Err(Error::Invalid(
-            "Enter an absolute folder path on this computer.",
-        ));
-    }
-    let path = tokio::task::spawn_blocking(move || {
-        let path = path
-            .canonicalize()
-            .ok()
-            .filter(|path| path.is_dir())
-            .ok_or(Error::Invalid(
-                "The folder must exist and be accessible on this computer.",
-            ))?;
-        path.into_os_string()
-            .into_string()
-            .map_err(|_| Error::Invalid("The folder path must use valid Unicode."))
-    })
-    .await
-    .map_err(|_| Error::Internal)??;
+    let path = canonical_folder(PathBuf::from(input.path)).await?;
     app.db.set_topic_workspace(&actor, id, Some(&path)).await?;
     Ok(Json(json!({"path": path})))
 }
@@ -1084,4 +1259,178 @@ async fn asset(Route(file): Route<String>, method: Method) -> Response {
         Some(_) => ([(header::CONTENT_TYPE, content_type)], "").into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct HistoryWindow {
+    before: Option<i64>,
+}
+#[derive(Deserialize)]
+struct NoteInput {
+    body: String,
+}
+#[derive(Deserialize)]
+struct PauseInput {
+    paused: bool,
+}
+
+async fn attention(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Params(q): Params<HistoryWindow>,
+) -> Api<serde_json::Value> {
+    app.db.attention(&actor, q.before).await.map(Json)
+}
+async fn notes(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route((scope, id)): Route<(String, i64)>,
+) -> Api<serde_json::Value> {
+    app.db.notes(&actor, &scope, id, None).await.map(Json)
+}
+async fn save_notes(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route((scope, id)): Route<(String, i64)>,
+    Input(input): Input<NoteInput>,
+) -> Api<serde_json::Value> {
+    app.db
+        .notes(&actor, &scope, id, Some(input.body))
+        .await
+        .map(Json)
+}
+async fn active_runs(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+) -> Api<serde_json::Value> {
+    app.db.active_runs(&actor).await.map(Json)
+}
+async fn activity(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Params(q): Params<HistoryWindow>,
+) -> Api<serde_json::Value> {
+    app.db.activity(&actor, q.before).await.map(Json)
+}
+async fn retry_run(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Route(id): Route<i64>,
+) -> Api<serde_json::Value> {
+    if !direct_local_request(&app, peer, &headers) {
+        return Err(Error::Forbidden);
+    }
+    app.db.retry(&actor, id).await.map(Json)
+}
+async fn pause_runner(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Route(id): Route<i64>,
+    Input(input): Input<PauseInput>,
+) -> Api<serde_json::Value> {
+    if !direct_local_request(&app, peer, &headers) {
+        return Err(Error::Forbidden);
+    }
+    app.db.pause(&actor, id, input.paused).await.map(Json)
+}
+async fn report_run(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Route(id): Route<i64>,
+    Input(input): Input<RunReport>,
+) -> Api<serde_json::Value> {
+    if !direct_local_request(&app, peer, &headers) {
+        return Err(Error::Forbidden);
+    }
+    app.db.report(&actor, id, input).await.map(Json)
+}
+
+async fn discussions(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route(topic): Route<i64>,
+) -> Api<serde_json::Value> {
+    app.db.discussions(&actor, topic).await.map(Json)
+}
+async fn start_discussion(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route(topic): Route<i64>,
+    Input(input): Input<DiscussionInput>,
+) -> Api<serde_json::Value> {
+    app.db
+        .start_discussion(&actor, topic, input)
+        .await
+        .map(Json)
+}
+async fn control_discussion(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route(root): Route<i64>,
+    Input(input): Input<DiscussionAction>,
+) -> Api<serde_json::Value> {
+    app.db
+        .control_discussion(&actor, root, input)
+        .await
+        .map(Json)
+}
+async fn claim_turn(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Api<serde_json::Value> {
+    if !direct_local_request(&app, peer, &headers) {
+        return Err(Error::Forbidden);
+    }
+    app.db.discussion_inbox(&actor, true).await.map(Json)
+}
+async fn submit_turn(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Input(input): Input<TurnInput>,
+) -> Api<serde_json::Value> {
+    app.db.submit_turn(&actor, input).await.map(Json)
+}
+
+async fn delete_topic(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route(topic): Route<i64>,
+) -> Result<StatusCode, Error> {
+    app.db.delete_topic(&actor, topic).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn delete_message(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route((topic, id)): Route<(i64, i64)>,
+) -> Result<StatusCode, Error> {
+    app.db.delete_message(&actor, topic, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn mention_status(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route(topic): Route<i64>,
+    Input(ids): Input<Vec<i64>>,
+) -> Api<serde_json::Value> {
+    app.db.mention_status(&actor, topic, ids).await.map(Json)
+}
+
+async fn discussion_answer(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route((topic, message)): Route<(i64, i64)>,
+) -> Api<serde_json::Value> {
+    app.db
+        .discussion_answer(&actor, topic, message, None)
+        .await
+        .map(Json)
 }

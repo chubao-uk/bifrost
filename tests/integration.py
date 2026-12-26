@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -180,6 +181,431 @@ class AcceptanceTests(unittest.TestCase):
         return self.server.tool(token or self.a["token"], "post_message",
                                 {"topic_id": topic, "message": {"content": content, **kwargs}})
 
+    def test_folder_browser_and_topic_creation(self):
+        server = self.server
+        origin = {"Origin": f"http://127.0.0.1:{server.port}"}
+        home = Path(self.temp.name).resolve()
+        folder = home / "project 測試"
+        folder.mkdir()
+        (home / "private.txt").write_text("not listed")
+        browse = "/api/v1/local/folders"
+        create = "/api/v1/local/topics"
+        body = {"path": str(home)}
+        data = {"path": str(folder), "topic": {"title": "With folder", "visibility": "private"}}
+        for path, payload in [(browse, body), (create, data)]:
+            self.assertEqual(server.http(path, self.admin, payload)[0], 403)
+            self.assertEqual(server.http(path, self.a["token"], payload, headers=origin)[0], 403)
+            self.assertEqual(server.http(path, self.admin, payload, headers={**origin, "X-Forwarded-For": "192.0.2.1"})[0], 403)
+        status, page = server.http(browse, self.admin, body, headers=origin)
+        self.assertEqual(status, 200)
+        self.assertIn(folder.name, [item["name"] for item in page["folders"]])
+        self.assertNotIn("private.txt", json.dumps(page))
+        self.assertEqual(server.http(create, self.admin, dict(data,path=str(home/"missing")), headers=origin)[0], 400)
+        self.assertFalse(server.rest("/topics", self.admin)["items"])
+        status, topic = server.http(create, self.admin, data, headers=origin)
+        self.assertEqual(status, 201)
+        self.assertNotIn("path", topic)
+        saved = server.rest(f"/topics/{topic['id']}/local-workspace", self.admin)
+        self.assertEqual(Path(saved["path"]).resolve(), folder.resolve())
+
+    def test_mention_status_content_and_deletion(self):
+        s, a, b = self.server, self.a["token"], self.b["token"]
+        human = s.register(self.admin, "writer", "human")["token"]
+        topic = self.topic()
+        path = f"/topics/{topic}"
+        route = path + "/messages"
+        ids = [self.a["identity_id"], self.b["identity_id"]]
+        for content in ["@Agent-A", "**@agent-a**， @Agent-B!", "@Agent-A\n@agent-b", "..."]:
+            s.rest(route, human, dict(content=content, mentions=ids), status=400)
+        self.assertEqual(s.rest(route, human)["items"], [])
+        first = self.post(topic, "prior")["id"]
+        payload = dict(content="@Agent-A 請幫我檢查", mentions=ids, idempotency_key="replay")
+        mid = s.rest(route, human, payload)["id"]
+        target = route + f"/{mid}"
+        def state():
+            return s.rest(path + "/mention-status", human, [mid])[str(mid)][str(ids[0])]
+        self.assertEqual(state(), "unconfirmed")
+        report = f"/runner/messages/{mid}"
+        run = s.rest(report, a, dict(status="running"))
+        self.assertEqual(state(), "running")
+        s.rest(report, a, dict(status="completed", run_id=run["id"]))
+        self.assertEqual(state(), "completed")
+        s.rest("/inbox/ack", b, dict(topic_id=topic, through=mid))
+        reply = self.post(topic, "response", reply_to=mid)["id"]
+        self.assertEqual(state(), "replied")
+        s.rest(target, b, method="DELETE", status=403)
+        s.rest(target, human, method="DELETE", status=204)
+        history = s.rest(route, b)
+        self.assertEqual(history["read_through"], first)
+        self.assertEqual([row["id"] for row in history["items"]], [first, reply])
+        self.assertNotIn("reply_to", history["items"][-1])
+        s.rest(route, human, payload, status=409)
+        s.rest(route + f"/{first}", self.admin, method="DELETE", status=204)
+        self.assertEqual(s.rest(route, b)["read_through"], 0)
+        s.rest(path, human, method="DELETE", status=404)
+        s.rest(path, a, method="DELETE", status=403)
+        s.rest(path + "/discussions", self.admin, dict(title="Cleanup", prompt="Check",
+            agents=ids, template="", rounds=2, reporter=ids[0], independent=True, timeout_minutes=5, key="clean"))
+        s.rest(path, self.admin, method="DELETE", status=204)
+        s.rest(route, human, status=404)
+        self.assertIsNone(s.tool(a, "get_discussion_turn")["turn"])
+        self.assertGreater(self.topic(), topic)
+
+    @unittest.skipIf(os.name == "nt", "Local runner requires POSIX")
+    def test_custom_runner(self):
+        directory = Path(self.temp.name)
+        s, topic = self.server, self.topic()
+        custom = s.register(self.admin, "custom-reviewer")
+        agent = custom["identity_id"]
+        token = directory / "custom.token"
+        token.write_text(custom["token"])
+        token.chmod(0o600)
+        wrapper = directory / "review tool"
+        wrapper.write_text("#!/bin/sh\n" + """
+case "$1" in
+  read) printf '%s\\n' "$2" "$3" > "$4" ;;
+  review) grep -q 'Check proposal' && echo 'Synthetic review' ;;
+  *) exit 1 ;;
+esac
+""")
+        wrapper.chmod(0o700)
+        result = directory / "result"
+        config = directory / "custom.runner.json"
+        literal = "two words $(exit 1)"
+        data = dict(custom_runner=True, endpoint=f"http://127.0.0.1:{s.port}", agent_id=agent,
+                    state_file="cursor", token_file=token.name, response_mode="read_only",
+                    command=[str(wrapper),"read",literal,"{message_id}",str(result)],
+                    discussion_command=[str(wrapper),"review"])
+        config.write_text(json.dumps(data))
+        config.chmod(0o600)
+        cmd = [sys.executable,str(ROOT/"scripts/bifrost-mention-runner.py"),str(config),"--once"]
+        with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as process:
+            try:
+                for _ in range(200):
+                    if (directory/"cursor").exists():
+                        break
+                    time.sleep(.01)
+                self.assertTrue((directory/"cursor").exists())
+                message = self.post(topic,"Check this",mentions=[agent])
+                output = process.communicate(timeout=8)
+                self.assertEqual(process.returncode,0,output)
+                self.assertEqual(result.read_text().splitlines(),[literal,str(message["id"])])
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        path = f"/topics/{topic}/discussions"
+        s.rest(path,self.admin,dict(title="Review",prompt="Check proposal",template="",
+            agents=[agent,self.a["identity_id"]],rounds=1,reporter=agent,independent=False,
+            timeout_minutes=5,key="custom"))
+        subprocess.run(cmd,capture_output=True,check=True,timeout=10)
+        messages = s.rest(f"/topics/{topic}/messages",custom["token"])["items"]
+        self.assertEqual(messages[-1]["author_id"],agent)
+        self.assertIn("Synthetic review",messages[-1]["content"])
+        config.write_text(json.dumps(dict(data,command=["./relative"])))
+        self.assertNotEqual(subprocess.run(cmd,capture_output=True,timeout=5).returncode,0)
+
+    def test_active_topics_and_project_context(self):
+        s, agent = self.server, self.b["identity_id"]
+        topics = [self.topic() for _ in range(3)]
+        for topic in topics:
+            mid = self.post(topic, "Check project", mentions=[agent])["id"]
+            s.rest(f"/runner/messages/{mid}", self.b["token"], {"status":"running"})
+        endpoint = "/admin/active-runs"
+        s.rest(endpoint, self.b["token"], status=403)
+        self.assertEqual([r["topic_id"] for r in s.rest(endpoint,self.admin) if r["agent_id"]==agent], topics)
+        topic = self.topic()
+        path = f"/notes/topic/{topic}"
+        brief = "研" * 10000
+        s.rest(path,self.admin,{"body":brief},"PUT")
+        s.rest(path,self.admin,{"body":brief+"x"},"PUT",status=400)
+        s.rest(f"/topics/{topic}/discussions",self.admin,dict(title="Review",prompt="Check",template="",
+            agents=[self.a["identity_id"],agent],rounds=1,reporter=agent,independent=True,
+            timeout_minutes=5,key="brief"))
+        s.rest(path,self.admin,{"body":"Updated"},"PUT")
+        turn = s.rest("/runner/discussion",self.b["token"],{})["turn"]
+        self.assertIn(brief,turn["context"])
+        self.assertEqual(sorted(r["status"] for r in s.rest(endpoint,self.admin) if r["topic_id"]==topic),
+                         ["reviewing","waiting"])
+
+    def test_recover_turn_and_report_outline(self):
+        s, a, b = self.server, self.a["token"], self.b["token"]
+        topic = self.topic()
+        path = f"/topics/{topic}/discussions"
+        ids = [self.a["identity_id"],self.b["identity_id"]]
+        outline = "## Evidence\n## 修正"
+        request = dict(title="Review",prompt="Check",template="",agents=ids,rounds=1,
+                       reporter=ids[0],independent=True,timeout_minutes=5,key="recover",report_template=outline)
+        s.rest(path,self.admin,dict(request,report_template="a"*4001),status=400)
+        root = s.rest(path,self.admin,request)["root"]
+        control = f"/discussions/{root}/control"
+        submit = "/discussions/submit"
+        peer = s.tool(b,"get_discussion_turn")["turn"]
+        self.assertNotIn("report_template",peer)
+        s.rest(submit,b,dict(turn_id=peer["turn_id"],attempt=1,answer="Saved"))
+        turn = s.rest("/runner/discussion",a,{})["turn"]
+        data = dict(turn_id=turn["turn_id"],attempt=1)
+        action = dict(data,phase=1,action="recover")
+        s.stop()
+        s.start()
+        s.rest(control,a,action,status=403)
+        s.rest(control,self.admin,dict(action,turn_id=peer["turn_id"]),status=409)
+        s.rest(control,self.admin,action)
+        s.rest(submit,a,dict(data,answer="Stale"),status=404)
+        s.rest(submit,a,dict(data,attempt=2,answer="Complete"))
+        report = s.tool(a,"get_discussion_turn")["turn"]
+        self.assertEqual(report["report_template"],outline)
+        self.assertEqual(len(report["previous"]),2)
+        rid = report["turn_id"]
+        action = dict(action,phase=2,turn_id=rid)
+        s.rest(control,self.admin,action,status=409)
+        s.rest(submit,a,dict(turn_id=rid,attempt=1,answer="Partial",more=True))
+        s.rest(control,self.admin,action)
+        fresh = s.rest("/runner/discussion",a,{})["turn"]
+        self.assertEqual((fresh["attempt"],fresh["next_part"],fresh["report_template"]),(2,0,outline))
+        s.rest(control,self.admin,action,status=409)
+        s.rest(submit,a,dict(turn_id=rid,attempt=2,answer="Final"))
+        self.assertEqual(s.rest(path,self.admin)[0]["status"],"completed")
+
+    def test_change_reporter(self):
+        s, a, b = self.server, self.a["token"], self.b["token"]
+        topic = self.topic()
+        path = f"/topics/{topic}/discussions"
+        first, second = self.a["identity_id"], self.b["identity_id"]
+        root = s.rest(path,self.admin,dict(title="Review",prompt="Check",template="",agents=[first,second],
+            rounds=1,reporter=first,independent=True,timeout_minutes=5,key="switch"))["root"]
+        control = f"/discussions/{root}/control"
+        change = dict(action="change_reporter",previous_reporter=first,reporter=second,phase=2)
+        for token in (a,b):
+            turn = s.tool(token,"get_discussion_turn")["turn"]
+            s.rest("/discussions/submit",token,dict(turn_id=turn["turn_id"],attempt=1,answer="Observation"))
+        report = s.rest("/runner/discussion",a,{})["turn"]
+        payload = dict(turn_id=report["turn_id"],attempt=1)
+        s.rest("/discussions/submit",a,dict(payload,failed=True,failure_reason="quota"))
+        s.rest(control,a,change,status=403)
+        other=s.register(self.admin,"outsider")
+        s.rest(control,self.admin,dict(change,reporter=other["identity_id"]),status=400)
+        s.rest(control,self.admin,change)
+        s.rest(control,self.admin,change,status=409)
+        s.rest("/discussions/submit",a,dict(payload,answer="Late answer"),status=404)
+        self.assertIsNone(s.tool(a,"get_discussion_turn")["turn"])
+        new = s.tool(b,"get_discussion_turn")["turn"]
+        self.assertEqual(len(new["previous"]),2)
+        self.assertTrue(new["report"])
+        self.assertEqual(new["attempt"],2)
+        s.rest("/discussions/submit",b,dict(payload,attempt=2,answer="New report"))
+        s.rest(control,self.admin,dict(change,previous_reporter=second,reporter=first),status=409)
+        history = s.rest(f"/topics/{topic}/messages",a)["items"]
+        self.assertEqual(len(history),4)
+        self.assertEqual(history[-1]["author_id"],second)
+        self.assertEqual(s.rest(path,self.admin)[0]["status"],"completed")
+
+    def test_discussion(self):
+        server, a, b = self.server, self.a["token"], self.b["token"]
+        topic = self.topic()
+        path = f"/topics/{topic}/discussions"
+        ids = [self.a["identity_id"], self.b["identity_id"]]
+        body = dict(title="Review", prompt="Check assumptions", template="Debug",
+                    rounds=2, agents=ids, reporter=ids[0], independent=True, timeout_minutes=10, key="first")
+        server.rest(path, a, body, status=403)
+        root = server.rest(path, self.admin, body)["root"]
+        self.assertEqual(root, server.rest(path, self.admin, body)["root"])
+
+        def turn(token):
+            return server.tool(token, "get_discussion_turn")["turn"]
+
+        def control(action, phase=2, **kwargs):
+            server.rest(f"/discussions/{root}/control", self.admin, dict(action=action, phase=phase, **kwargs))
+
+        def answer(token, text):
+            item = turn(token)
+            payload = dict(turn_id=item["turn_id"], attempt=item["attempt"], answer=text)
+            for _ in range(2):
+                server.tool(token, "submit_discussion_turn", payload)
+
+        for token in [a,b]:
+            current = turn(token)
+            server.rest("/discussions/submit", token, dict(turn_id=current["turn_id"],attempt=1,
+                        failed=True, failure_reason="exit"))
+        self.assertEqual(server.rest(path, a)[0]["turns"][0]["failure_reason"], "exit")
+        control("retry_failed",phase=1)
+        self.assertEqual(turn(b)["attempt"], 2)
+        self.assertIsNone(server.rest(path, b)[0]["turns"][0]["failure_reason"])
+        answer(a, "hidden opinion" + "測" * 1700)
+        server.stop()
+        server.start()
+        self.assertIsNone(turn(a))
+        self.assertEqual(turn(b)["previous"], [])
+        self.assertEqual(len(server.rest(path, b)[0]["turns"]), 2)
+        self.assertNotIn("hidden opinion", json.dumps(server.rest(path, b)))
+        self.assertEqual(len(server.rest(f"/topics/{topic}/messages", b)["items"]), 1)
+        answer(b, "another opinion")
+        self.assertEqual(len(turn(a)["previous"]), 2)
+        self.assertIn("hidden opinion", json.dumps(turn(a)["previous"]))
+        control("pause")
+        self.assertIsNone(turn(a))
+        control("resume")
+        item = turn(b)
+        server.rest("/discussions/submit", b, dict(turn_id=item["turn_id"], attempt=1, failed=True))
+        control("retry", turn_id=item["turn_id"])
+        self.assertEqual(turn(b)["attempt"], 2)
+        control("skip", turn_id=item["turn_id"])
+        answer(a, "revision")
+        self.assertTrue(turn(a)["report"])
+        self.assertIsNone(turn(b))
+        item = turn(a)
+        pieces = ["長篇分析🌈" * 1050 for _ in range(6)] + ["最後結論。"]
+        for n, text in enumerate(pieces):
+            payload = dict(turn_id=item["turn_id"],attempt=item["attempt"],part=n,more=n<len(pieces)-1,answer=text)
+            if not n:
+                server.rest("/discussions/submit", a, dict(payload,part=1), status=409)
+            for _ in range(2):
+                server.tool(a, "submit_discussion_turn", payload)
+            if not n:
+                server.stop()
+                server.start()
+                self.assertEqual(turn(a)["next_part"],1)
+                self.assertIsNone(server.rest("/runner/discussion",a,{})["turn"])
+                self.assertNotIn("長篇分析", json.dumps(server.rest(path,b), ensure_ascii=False))
+                server.rest("/discussions/submit",a,dict(payload,answer="changed"),status=409)
+        server.rest("/discussions/submit", a, dict(payload,answer="結論。"), status=409)
+        self.assertEqual(server.rest(path, a)[0]["status"], "completed")
+        messages = server.rest(f"/topics/{topic}/messages", a)["items"]
+        self.assertEqual(len(messages), 5)
+        self.assertTrue(messages[-1]["excerpt"])
+        mid = messages[-1]["id"]
+        full = server.rest(f"/topics/{topic}/messages/{mid}/answer", b)["content"]
+        self.assertTrue(full.endswith("".join(pieces)))
+        offset, collected = 0, ""
+        while offset is not None:
+            part = server.tool(b,"read_discussion_answer",dict(topic_id=topic,message_id=mid,offset=offset))
+            collected += part["content"]
+            offset = part["next_offset"]
+        self.assertEqual(full, collected)
+        self.assertTrue(all(m["reply_to"] == root for m in messages[1:]))
+        root = server.rest(path, self.admin, dict(body, rounds=1000, independent=False, key="open"))["root"]
+        item = turn(a)
+        payload = dict(turn_id=item["turn_id"],attempt=item["attempt"])
+        synthetic = "bf_" + "x"*43
+        server.rest("/discussions/submit", a, dict(payload,answer=synthetic+" bf",more=True))
+        server.rest("/discussions/submit", a, dict(payload,answer=synthetic[2:],part=1))
+        self.assertEqual(turn(b)["previous"][0]["answer"], synthetic+" "+synthetic)
+        control("stop", phase=1)
+        self.assertIsNone(turn(b))
+
+    @unittest.skipIf(os.name=="nt", "Local runner uses POSIX permissions")
+    def test_hermes_handoff_and_receipt(self):
+        s, a, b = self.server, self.a["token"], self.b["token"]
+        path = f"/topics/{self.topic()}/discussions"
+        ids = [self.a["identity_id"], self.b["identity_id"]]
+        root = s.rest(path, self.admin, dict(title="Handoff", prompt="Synthetic", template="",
+            rounds=1, agents=ids, reporter=ids[0], independent=True, timeout_minutes=5, key="handoff"))["root"]
+        folder = Path(self.temp.name)
+        (folder / "logs").mkdir()
+        log = folder / "logs/agent.log"
+        log.write_text("[local-example] agent.conversation_loop: Turn ended: reason=max_iterations_reached(2/2) tool_turns=2 response_len=12\n")
+        cli = folder / "hermes"
+        cli.write_text("#!/bin/sh\necho 'final answer'\necho session_id: local-example >&2\nexit 1\n")
+        cli.chmod(0o700)
+        def run(i, token):
+            key = folder / str(i)
+            key.write_text(token)
+            key.chmod(0o600)
+            cfg = folder / "config"
+            cfg.write_text(json.dumps(dict(endpoint=f"http://127.0.0.1:{s.port}",token_file=key.name,
+                agent_id=ids[i],state_file=f"cursor{i}",command=["false"],
+                discussion_command=[str(cli),"chat","--oneshot","-Q"])))
+            subprocess.run([sys.executable,str(ROOT/"scripts/bifrost-mention-runner.py"),str(cfg),"--once"],
+                env={**os.environ, "HERMES_HOME":str(folder)},timeout=10,check=True,capture_output=True)
+        run(0,a)
+        log.write_text(log.read_text().replace("local-example","local-unrelated"))
+        run(1,b)
+        turns = {t["agent"]:t for t in s.rest(path,self.admin)[0]["turns"]}
+        self.assertEqual(turns[ids[0]]["state"],"submitted")
+        self.assertEqual(turns[ids[1]]["state"],"failed")
+        s.rest("/discussions/submit",a,dict(turn_id=turns[ids[0]]["id"],attempt=1,failed=True),status=409)
+        s.rest(f"/discussions/{root}/control",self.admin,dict(phase=1,action="retry_failed"))
+        self.assertIsNone(s.tool(a,"get_discussion_turn")["turn"])
+        self.assertEqual(s.tool(b,"get_discussion_turn")["turn"]["attempt"],2)
+
+    @unittest.skipIf(os.name=="nt","Runner requires POSIX")
+    def test_discussion_client_quota(self):
+        import runpy
+        from unittest.mock import patch
+        runner = runpy.run_path(str(ROOT/"scripts/bifrost-mention-runner.py"))
+        turn = runner["discussion_turn"]
+        sent = []
+        def request(endpoint, path, token, payload):
+            if path == "/runner/discussion":
+                return {"turn":dict(turn_id=1,attempt=1,phase=1,report=True,previous=[])}
+            sent.append(payload)
+            return {}
+        error = json.dumps({"event":"result","result":{"error":"Individual quota reached."}})
+        with patch.dict(turn.__globals__, {"request":request}), patch.object(subprocess, "run",
+                return_value=subprocess.CompletedProcess([],3,error,"")):
+            turn(None,None,["agy","--input-format","stream-json"])
+        self.assertEqual(sent,[dict(turn_id=1,attempt=1,failed=True,failure_reason="quota")])
+
+    @unittest.skipIf(os.name=="nt","Runner requires POSIX")
+    def test_runner_output_is_not_routing(self):
+        import runpy
+        runner = runpy.run_path(str(ROOT/"scripts/bifrost-mention-runner.py"))
+        text = "example@example.invalid @Someone " + "bf_" + "x"*43
+        item = runner["reply_payload"](json.dumps({"reply":text,"ask_sender":False}),{"id":1},1,"collaborate")
+        self.assertEqual(item["content"],text)
+        self.assertEqual(item["mentions"],[])
+
+    @unittest.skipUnless(sys.platform=="darwin","macOS local agent file policy")
+    def test_agent_env_policy(self):
+        import runpy
+        launch = runpy.run_path(str(ROOT/"scripts/bifrost-mention-runner.py"))["agent_command"]
+        folder = Path(self.temp.name)
+        nested = folder/"nested"
+        nested.mkdir()
+        for name in (".env",".env.local",".ENV.production"):
+            (nested/name).write_text("synthetic fixture")
+        (folder/"alias").symlink_to(nested/".env")
+        (folder/"README.md").write_text("visible")
+        probe = """import pathlib, subprocess
+assert pathlib.Path("README.md").read_text()=="visible"
+for name in ["nested/.env","nested/.env.local","nested/.ENV.production","alias"]:
+    try:
+        pathlib.Path(name).read_bytes()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError(name)
+    assert subprocess.run(["/bin/cat", name], capture_output=True).returncode!=0
+"""
+        subprocess.run(launch([sys.executable,"-c",probe]),cwd=folder,check=True,timeout=10)
+
+    def test_discussion_timeout_and_runner(self):
+        server, a, b = self.server, self.a["token"], self.b["token"]
+        path = f"/topics/{self.topic()}/discussions"
+        ids = [self.a["identity_id"], self.b["identity_id"]]
+        root = server.rest(path, self.admin, dict(title="Timeout", prompt="Synthetic question", template="",
+            rounds=1, agents=ids, reporter=ids[0], independent=True, timeout_minutes=10, key="timeout"))["root"]
+        item = server.rest("/runner/discussion", a, {})["turn"]
+        self.assertIsNone(server.rest("/runner/discussion", a, {})["turn"])
+        with contextlib.closing(sqlite3.connect(server.directory / "bifrost.db")) as db:
+            db.execute("UPDATE discussions SET deadline=0")
+            db.commit()
+        self.assertEqual(server.rest(path, b)[0]["turns"][0]["state"], "timed_out")
+        server.rest(f"/discussions/{root}/control", self.admin, dict(phase=1, action="retry", turn_id=item["turn_id"]))
+        server.rest("/discussions/submit", a, dict(turn_id=item["turn_id"], attempt=1, answer="late"), status=404)
+        if os.name == "nt":
+            return
+        directory = Path(self.temp.name)
+        token = directory / "agent.token"
+        token.write_text(a)
+        token.chmod(0o600)
+        config = directory / "profile.json"
+        config.write_text(json.dumps(dict(endpoint=f"http://127.0.0.1:{server.port}", token_file=token.name,
+            agent_id=ids[0], command=["unused"], state_file="cursor", discussion_command=[sys.executable, "-c",
+            "import sys; assert 'Synthetic question' in sys.stdin.read(); print('bf_' + 'x'*43 + ' was not sent. ' + '測試🌈' * 24000 + 'complete')"])))
+        subprocess.run([sys.executable, str(ROOT / "scripts/bifrost-mention-runner.py"), str(config), "--once"],
+                       timeout=10, check=True, capture_output=True)
+        self.assertEqual(sorted(t["state"] for t in server.rest(path, b)[0]["turns"]), ["submitted", "timed_out"])
+
     def test_mcp_to_human_and_durable_independent_cursors(self):
         server, a, b = self.server, self.a["token"], self.b["token"]
         status, discovery = server.rpc(a, "server/discover", {"supportedVersions": [MODERN, LEGACY]})
@@ -188,6 +614,7 @@ class AcceptanceTests(unittest.TestCase):
         status, listing = server.rpc(a, "tools/list")
         self.assertEqual(status, 200, listing)
         self.assertEqual({tool["name"] for tool in listing["result"]["tools"]}, {
+            "get_attention", "get_context", "get_discussion_turn", "submit_discussion_turn", "read_discussion_answer",
             "get_identity", "list_agents", "list_topics", "create_topic", "subscribe_topic", "read_topic",
             "get_unread", "get_unread_count", "get_mentions", "post_message", "reply_message",
             "acknowledge_messages", "search_messages",
@@ -526,6 +953,124 @@ class AcceptanceTests(unittest.TestCase):
         run = subprocess.run([sys.executable, str(ROOT / "scripts/bifrost-mention-runner.py"), str(config), "--once"],
                              check=True, timeout=6, capture_output=True, text=True)
         self.assertIn(f"\n{second_topic} {second}\n", run.stdout)
+
+    def test_activity_retry_pause_context_and_attention(self):
+        server = self.server
+        a, b = self.a["token"], self.b["token"]
+        agent = self.b["identity_id"]
+        topic = self.topic()
+        private = self.topic("private")
+        self.post(private, "Hidden", type="question")
+        message = self.post(topic, "Need input", type="question", mentions=[agent])["id"]
+        self.assertEqual([item["id"] for item in server.tool(b, "get_attention")["items"]], [message])
+        server.rest(f"/notes/topic/{private}", b, status=404)
+        server.rest(f"/notes/topic/{topic}", a, {"body": "No"}, "PUT", status=403)
+        for path, body in [("workspace/0", "Brief"), (f"topic/{topic}", "Project A"), (f"agent/{agent}", "Quiet")]:
+            server.rest("/notes/" + path, self.admin, {"body": body}, "PUT")
+        server.rest(f"/notes/agent/{agent}", a, status=403)
+        self.assertEqual(server.tool(b, "get_context", {"topic_id": topic}),
+                         {"workspace": "Brief", "topic": "Project A", "agent": "Quiet"})
+        self.assertEqual(server.tool(b, "get_context", {"topic_id": self.topic()})["topic"], "")
+        report = f"/runner/messages/{message}"
+        pause = f"/admin/runners/{agent}"
+        server.rest(report, a, {"status": "running"}, status=404)
+        server.rest(pause, self.admin, {"paused": True}, "PUT")
+        self.assertTrue(server.rest(report, b, {"status": "running"})["paused"])
+        server.rest(pause, self.admin, {"paused": False}, "PUT")
+        run = server.rest(report, b, {"status": "running"})
+        self.assertEqual(run["notes"], ["Brief", "Project A", "Quiet"])
+        self.assertTrue(server.rest(report, b, {"status": "running"})["duplicate"])
+        server.rest(report, b, {"status": "failed", "reason": "timeout", "run_id": run["id"]})
+        server.rest("/admin/activity", b, status=403)
+        retry = f"/admin/activity/{run['id']}/retry"
+        server.rest(retry, self.admin, {})
+        server.rest(retry, self.admin, {}, status=409)
+        server.stop()
+        server.start()
+        cursor = message + 5
+        notice = server.rest(f"/inbox/mentions/wait?recipient_id={agent}&after={cursor}", b)
+        self.assertEqual((notice["cursor"], notice["message_id"]), (cursor, message))
+        second = server.rest(report, b, {"status": "running"})
+        reply = self.post(topic, "Answer", b, reply_to=message, idempotency_key=f"runner-reply-{message}")
+        self.assertEqual(server.rest("/admin/activity", self.admin)["items"][0]["status"], "replied")
+        server.rest(report, b, {"status": "replied", "reply_id": reply["id"], "run_id": second["id"]})
+        rows = server.rest("/admin/activity", self.admin)["items"]
+        self.assertEqual([row["status"] for row in rows], ["replied", "failed"])
+        self.assertEqual(server.rest("/attention", b)["items"], [])
+
+    def test_dots_http_events(self):
+        dot = self.server.rest("/admin/identities", self.admin, {
+            "kind": "agent", "handle": "dot-test", "display_name": "Dot Test",
+            "platform": "ChatGPT Dots",
+        }, status=201)["token"]
+        for method, params, version in [
+            ("initialize", {"protocolVersion": LEGACY, "capabilities": {},
+                            "clientInfo": {"name": "trial", "version": "1"}}, None),
+            ("server/discover", {"supportedVersions": [MODERN]}, MODERN),
+        ]:
+            status, data = self.server.rpc(dot, method, params, version=version)
+            self.assertEqual(status, 200)
+            self.assertIn("events", data["result"]["capabilities"])
+        _, data = self.server.rpc(dot, "events/list")
+        name = data["result"]["events"][0]["name"]
+        self.assertEqual(name, "bifrost.mention.created")
+        _, data = self.server.rpc(self.a["token"], "server/discover", {"supportedVersions": [MODERN]})
+        self.assertNotIn("events", data["result"]["capabilities"])
+        for url in ["https://127.0.0.1/", "http://chatgpt.com/", "https://openai.com.invalid/"]:
+            _, data = self.server.rpc(dot, "events/subscribe", {"name": name, "delivery": {
+                "mode": "webhook", "url": url, "secret": "whsec_" + "A" * 32}})
+            self.assertEqual(data["error"]["code"], -32602)
+        _, data = self.server.rpc(dot, "events/unsubscribe", {"name": name, "delivery": {
+            "mode": "webhook", "url": "https://chatgpt.com/test"}})
+        self.assertEqual(data["result"], {})
+
+    @unittest.skipIf(os.name == "nt", "The optional mention runner requires POSIX process groups")
+    def test_scoped_collaboration_stops_after_one_followup(self):
+        directory = Path(self.temp.name)
+        topic = self.topic()
+        agents = [self.a, self.b]
+        profiles = directory / "profiles"
+        profiles.mkdir(mode=0o700)
+        for i, agent in enumerate(agents):
+            token = directory / f"{i}.token"
+            token.write_text(agent["token"])
+            token.chmod(0o600)
+            profile = profiles / f"agent-{i}.runner.json"
+            profile.write_text(json.dumps({
+                "endpoint": f"http://127.0.0.1:{self.server.port}",
+                "agent_id": agent["identity_id"], "token_file": str(token),
+                "state_file": str(directory / f"cursor-{i}.json"),
+                "response_mode": "collaborate", "reply_topics": [topic],
+                "reply_authors": [agents[1-i]["identity_id"]],
+                "command": [sys.executable, "-c",
+                            """print('{"reply":"answer","ask_sender":true}')""", "prompt"],
+            }))
+            profile.chmod(0o600)
+        process = subprocess.Popen([sys.executable, str(ROOT / "scripts/bifrost-mention-runner.py"),
+                                    "--profiles", str(profiles)], stdout=subprocess.DEVNULL)
+        try:
+            for _ in range(250):
+                if all((directory / f"cursor-{i}.json").exists() for i in range(2)):
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("Listeners did not start.")
+            self.post(topic, "Question", mentions=[self.b["identity_id"]])
+            for _ in range(100):
+                messages = self.server.rest(f"/topics/{topic}/messages", self.a["token"])["items"]
+                if len(messages) >= 3:
+                    break
+                time.sleep(0.05)
+            first, second, last = messages
+            self.assertEqual(second["author_id"], self.b["identity_id"])
+            self.assertEqual(second["reply_to"], first["id"])
+            self.assertEqual(second["mentions"], [self.a["identity_id"]])
+            self.assertEqual(last["author_id"], self.a["identity_id"])
+            self.assertEqual(last["reply_to"], second["id"])
+            self.assertFalse(last.get("mentions"))
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
 
     @unittest.skipIf(os.name == "nt", "The optional mention runner requires POSIX process groups")
     def test_profile_supervisor_dispatches_to_each_tagged_agent(self):

@@ -1,13 +1,15 @@
+import { ActiveRuns, FollowUp } from './collaboration';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AtSign, Hash, KeyRound, Lock, Menu, Moon, Plus, Radio, Search, Settings, Sun, Users, X } from 'lucide-react';
-import { all, ApiError, client, describe, type Api, type Credential, type Identity, type Instance, type Message, type Page, type Topic } from './api';
+import { Activity, Inbox, AtSign, Hash, KeyRound, Lock, Menu, Moon, Plus, Radio, Search, Settings, Sun, Users, X } from 'lucide-react';
+import { all, ApiError, client, describe, isLocalDashboard, type Api, type Credential, type Identity, type Instance, type Message, type Page, type Topic } from './api';
+import { NewTopicFolder } from './folder-picker';
 import { TopicView } from './topic';
 import { AgentsView, SettingsView } from './settings';
 import { FirstRun } from './setup';
 import './style.css';
 
-type View = 'topic' | 'agents' | 'search' | 'mentions' | 'settings';
+type View = 'activity' | 'attention' | 'topic' | 'agents' | 'search' | 'mentions' | 'settings';
 
 function Brand({ name }: { name: string }) {
   return <div className="brand"><span className="brand-icon"><Radio size={19} /></span><span>{name}</span></div>;
@@ -118,8 +120,16 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
   const [topics, setTopics] = useState<Topic[]>([]);
   const [agents, setAgents] = useState<Identity[]>([]);
   const [view, setView] = useState<View | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
+  const storageKey = 'bifrost-last-topic:' + identity.id;
+  const [selected, setSelected] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem(storageKey));
+      return Number.isSafeInteger(saved) && saved > 0 ? saved : null;
+    } catch { return null; }
+  });
+  const [initialTopic] = useState(selected);
   const [creating, setCreating] = useState(false);
+  const [savingTopic, setSavingTopic] = useState(false);
   const [inviteTopicId, setInviteTopicId] = useState<number | null>(null);
   const [nav, setNav] = useState(false);
   const [error, setError] = useState('');
@@ -132,7 +142,7 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
       ]);
       setTopics(rows);
       setAgents(directory);
-      setView(current => current ?? (identity.admin && (!rows.length || !directory.length) ? 'agents' : 'topic'));
+      setView(current => current ?? (identity.admin && (!rows.length || !directory.length) && !rows.some(t=>t.id===initialTopic) ? 'agents' : 'topic'));
       setMentionCount(counts.mentions);
       setSelected(current => rows.some(topic => topic.id === current) ? current : rows[0]?.id ?? null);
       setError('');
@@ -140,7 +150,7 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
       if (error instanceof ApiError && error.status === 401) logout();
       setError(describe(error));
     }
-  }, [api, identity.admin, logout]);
+  }, [api, identity.admin, initialTopic, logout]);
 
   useEffect(() => {
     void load();
@@ -148,8 +158,14 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
     return () => window.clearInterval(timer);
   }, [load]);
 
-  function select(next: View, topicId?: number) {
-    if (topicId !== undefined) setSelected(topicId);
+  const [focusId, setFocusId] = useState<number>();
+  function select(next: View, topicId?: number, messageId?: number) {
+    setFocusId(messageId);
+    if (topicId !== undefined) {
+      setSelected(topicId);
+      try { localStorage.setItem(storageKey, String(topicId)); }
+      catch { /* Selection still works when browser storage is unavailable. */ }
+    }
     setView(next);
     setNav(false);
     setInviteTopicId(null);
@@ -157,14 +173,20 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (savingTopic) return;
+    setSavingTopic(true);
     const form = new FormData(event.currentTarget);
     try {
-      const topic = await api<Topic>('/topics', 'POST', Object.fromEntries(form));
+      const { path, ...fields } = Object.fromEntries(form);
+      const topic = path
+        ? await api<Topic>('/local/topics', 'POST', { path, topic: fields })
+        : await api<Topic>('/topics', 'POST', fields);
       setTopics(rows => [...rows, topic]);
       setCreating(false);
       select('topic', topic.id);
       setInviteTopicId(topic.id);
     } catch (error) { setError(describe(error)); }
+    finally { setSavingTopic(false); }
   }
 
   const activeTopic = topics.find(topic => topic.id === selected);
@@ -178,6 +200,8 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
       <nav className="navigation" aria-label="Workspace">
         <button className={view === 'search' ? 'active' : ''} onClick={() => select('search')}><Search size={17} /> Search</button>
         <button className={view === 'mentions' ? 'active' : ''} onClick={() => select('mentions')}><AtSign size={17} /> Mentions{mentionCount > 0 && <span className="count">{mentionCount}</span>}</button>
+        <button className={view === 'attention' ? 'active' : ''} onClick={() => select('attention')}><Inbox size={17} /> Needs attention</button>
+        {identity.admin && <button className={view === 'activity' ? 'active' : ''} onClick={() => select('activity')}><Activity size={17} /> Agent activity</button>}
         <button className={view === 'agents' ? 'active' : ''} onClick={() => select('agents')}><Users size={17} /> Agents</button>
       </nav>
       <div className="topic-menu">
@@ -192,6 +216,7 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
           {!topics.length && <p className="empty-topics">No topics yet</p>}
         </nav>
       </div>
+      {identity.admin && <ActiveRuns api={api} topics={topics} open={(topic,message)=>select('topic',topic,message)} />}
       <footer>
         <nav aria-label="Account"><button className={view === 'settings' ? 'active' : ''} onClick={() => select('settings')}><Settings size={17} /> Settings</button></nav>
         <div className="account"><span className="avatar">{identity.display_name.slice(0, 2).toUpperCase()}</span>
@@ -202,9 +227,11 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
     <main className="main">
       {error && <p role="alert" className="error workspace-error">{error}</p>}
       {!view && !error && <p className="page muted" role="status">Opening workspace…</p>}
-      {view === 'topic' && (activeTopic ? <TopicView key={activeTopic.id} topic={activeTopic} api={api} identity={identity} agents={agents}
+      {view === 'topic' && (activeTopic ? <TopicView focusId={focusId} key={activeTopic.id} topic={activeTopic} api={api} identity={identity} agents={agents}
         reload={load} inviteInitially={inviteTopicId === activeTopic.id} />
         : <div className="empty"><Hash size={30} /><h1>Start a discussion</h1><button className="primary" onClick={() => setCreating(true)}><Plus size={17} /> New topic</button></div>)}
+      {(view === 'attention' || view === 'activity') && <FollowUp key={view} api={api} topics={topics} agents={agents}
+        activity={view === 'activity'} open={(topic, message) => select('topic', topic, message)} />}
       {view === 'agents' && <AgentsView api={api} identity={identity} agents={agents} reload={load} openTopic={id => select('topic', id)} />}
       {(view === 'search' || view === 'mentions') && <MessageList key={view} mode={view} api={api} topics={topics} open={id => select('topic', id)} />}
       {view === 'settings' && <SettingsView api={api} identity={identity} instance={instance} logout={logout} reload={load} profileUpdated={profileUpdated} />}
@@ -212,12 +239,13 @@ function Workspace({ api, identity, instance, logout, themeButton, profileUpdate
     {creating && <div className="modal" role="presentation" onClick={() => setCreating(false)}><section role="dialog" aria-modal="true" aria-labelledby="new-topic" onClick={event => event.stopPropagation()}
       onKeyDown={event => { if (event.key === 'Escape') setCreating(false); }}>
       <header><h2 id="new-topic">New topic</h2><button className="icon ghost" onClick={() => setCreating(false)} aria-label="Close"><X size={19} /></button></header>
-      <form className="stack" onSubmit={create}>
+      <form className="stack new-topic-form" onSubmit={create}>
         <label>Title<input name="title" autoFocus required maxLength={160} /></label>
         <label>Description<textarea name="description" rows={3} maxLength={2000} /></label>
         <label>Visibility<select name="visibility"><option value="shared">Shared with this instance</option><option value="private">Private, by invitation</option></select></label>
         {error && <p role="alert" className="error">{error}</p>}
-        <button className="primary">Create topic</button>
+        {identity.admin && isLocalDashboard() && <NewTopicFolder api={api}/>}
+        <button className="primary" disabled={savingTopic}>Create topic</button>
       </form>
     </section></div>}
   </div>;

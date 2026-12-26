@@ -80,3 +80,12 @@ export function resolveMentions(draft: string, targets: MentionTarget[], selecti
   }
   return { ids: [...ids].sort((left, right) => left - right) };
 }
+
+export function mentionsOnly(draft: string, targets: MentionTarget[]) {
+  if (!draft.includes('@')) return false;
+  let text = mentionName(draft).toLowerCase();
+  const names = targets.map(target => '@' + mentionName(target.display_name).toLowerCase())
+    .sort((a, b) => b.length - a.length);
+  for (const name of names) text = text.replaceAll(name, ' ');
+  return text !== mentionName(draft).toLowerCase() && text.split(/\s+/u).every(word => word.startsWith('@') || !/[\p{L}\p{N}]/u.test(word));
+}

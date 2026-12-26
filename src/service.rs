@@ -12,6 +12,10 @@ use unicode_normalization::UnicodeNormalization;
 use crate::model::*;
 
 mod account;
+mod collaboration;
+mod discussion;
+mod events;
+mod moderation;
 pub use account::SetupCode;
 
 pub const BODY_LIMIT: usize = 64 * 1024;
@@ -69,7 +73,7 @@ type Result<T> = std::result::Result<T, Error>;
 // Dynamic query templates below interpolate only these compile-time SQL fragments.
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const VISIBLE_TOPIC: &str = "(t.visibility = 'shared' OR EXISTS (SELECT 1 FROM topic_members tm WHERE tm.topic_id = t.id AND tm.identity_id = ?1))";
-const MESSAGE_COLUMNS: &str = "m.id, m.topic_id, m.author_id, i.handle AS author_handle, i.display_name AS author_display_name, m.content, m.type AS kind, m.reply_to, m.created_at, m.updated_at";
+const MESSAGE_COLUMNS: &str = "m.id, m.topic_id, m.author_id, i.handle AS author_handle, i.display_name AS author_display_name, length(CAST(m.content AS BLOB))>16384 AS excerpt, CASE WHEN length(CAST(m.content AS BLOB))>16384 THEN substr(m.content,1,4000) ELSE m.content END AS content, m.type AS kind, m.reply_to, m.created_at, m.updated_at";
 const TOPIC_COLUMNS: &str = "t.*, coalesce(s.subscribed, 0) AS subscribed,
     CASE WHEN s.subscribed THEN (SELECT count(*) FROM messages m
       WHERE m.topic_id = t.id AND m.id > coalesce(r.message_id, 0) AND m.author_id <> ?1)
@@ -519,6 +523,18 @@ impl Service {
     }
 
     pub async fn create_topic(&self, actor: &Identity, input: NewTopic) -> Result<Topic> {
+        self.create_topic_with_folder(actor, input, None).await
+    }
+
+    pub(crate) async fn create_topic_with_folder(
+        &self,
+        actor: &Identity,
+        input: NewTopic,
+        folder: Option<&str>,
+    ) -> Result<Topic> {
+        if folder.is_some() {
+            admin(actor)?;
+        }
         if input.title.trim().is_empty()
             || !field(&input.title, 160)
             || !field(&input.description, 2000)
@@ -527,6 +543,13 @@ impl Service {
         }
         let mut tx = self.write().await?;
         let id = Self::insert_topic(&mut tx, actor.id, &input).await?;
+        if let Some(folder) = folder {
+            sqlx::query("INSERT INTO topic_local_workspaces(topic_id,path) VALUES(?,?)")
+                .bind(id)
+                .bind(folder)
+                .execute(&mut *tx)
+                .await?;
+        }
         let created = topic_row(&mut tx, actor.id, id).await?;
         tx.commit().await?;
         Ok(created)
@@ -537,7 +560,7 @@ impl Service {
         creator: i64,
         input: &NewTopic,
     ) -> Result<i64> {
-        let id = sqlx::query_scalar("INSERT INTO topics (title, description, creator_id, visibility) VALUES (?, ?, ?, ?) RETURNING id")
+        let id = sqlx::query_scalar("INSERT INTO topics (id, title, description, creator_id, visibility) VALUES (max(coalesce((SELECT max(id) FROM topics),0),coalesce((SELECT max(id) FROM retired_topics),0))+1, ?, ?, ?, ?) RETURNING id")
             .bind(input.title.trim()).bind(&input.description).bind(creator).bind(input.visibility.as_str())
             .fetch_one(&mut *db).await?;
         sqlx::query(
@@ -834,7 +857,16 @@ impl Service {
         input.mentions.sort_unstable();
         input.mentions.dedup();
         let mut tx = self.write().await?;
+        let automated_parent = input
+            .reply_to
+            .filter(|id| input.idempotency_key.as_deref() == Some(&format!("runner-reply-{id}")));
         let message = Self::post_in(&mut tx, actor, topic, input).await?;
+        // Persist the receipt with the reply, even if the launcher loses the HTTP response.
+        if let Some(parent) = automated_parent {
+            sqlx::query("UPDATE agent_runs SET status='replied',reply_id=?,finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE agent_id=? AND message_id=? AND status='running'")
+                .bind(message.id).bind(actor.id).bind(parent).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         if !message.mentions.is_empty() {
             self.mention_changes.send_replace(());
@@ -944,7 +976,9 @@ impl Service {
                  LEFT JOIN read_cursors r ON r.topic_id = m.topic_id AND r.identity_id = ?1
                  WHERE mm.identity_id = ?1 AND m.author_id != ?1 AND {VISIBLE_TOPIC}
                    AND (?2 IS NULL OR m.topic_id = ?2) AND (?3 IS NULL OR m.author_id = ?3)
-                   AND (?4 IS NULL OR (m.id > ?4 AND (?5 OR m.id > coalesce(r.message_id, 0))))
+                   AND (?4 IS NULL OR (NOT EXISTS(SELECT 1 FROM paused_runners WHERE agent_id=?1)
+                   AND ((m.id > ?4 AND (?5 OR m.id > coalesce(r.message_id, 0)))
+                   OR EXISTS(SELECT 1 FROM agent_runs ar WHERE ar.agent_id=?1 AND ar.message_id=m.id AND ar.status='queued'))))
                  ORDER BY m.id {order} LIMIT 1"
             )))
             .bind(actor.id)
@@ -971,7 +1005,7 @@ impl Service {
                 let working_directory = topic_workspace_path(&mut tx, topic).await?;
                 tx.commit().await?;
                 return Ok(MentionWake {
-                    cursor: id,
+                    cursor: id.max(after.unwrap_or_default()),
                     message_id: Some(id),
                     topic_id: Some(topic),
                     thread_root_id: Some(thread_root_id),
@@ -1011,6 +1045,16 @@ impl Service {
     ) -> Result<Message> {
         let (archived, _) = topic_access(db, actor, topic).await?;
         if let Some(key) = &input.idempotency_key {
+            let deleted: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM retired_submissions WHERE author_id=? AND key=?)",
+            )
+            .bind(actor.id)
+            .bind(key)
+            .fetch_one(&mut *db)
+            .await?;
+            if deleted {
+                return Err(Error::Conflict("This submission was deleted."));
+            }
             let existing = sqlx::query_as::<_, Message>(sqlx::AssertSqlSafe(format!("SELECT {MESSAGE_COLUMNS}
                 FROM messages m JOIN identities i ON i.id = m.author_id WHERE m.author_id = ? AND m.idempotency_key = ?")))
                 .bind(actor.id).bind(key).fetch_optional(&mut *db).await?;
@@ -1036,6 +1080,7 @@ impl Service {
         if archived {
             return Err(Error::Conflict("Topic is archived."));
         }
+        moderation::check_content(db, &input).await?;
         if let Some(parent) = input.reply_to {
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM messages WHERE topic_id = ? AND id = ?)",

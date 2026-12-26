@@ -16,6 +16,508 @@
     }
   ],
   "paths": {
+    "/attention": {
+      "get": {
+        "summary": "List unanswered questions, requests and proposals",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/notes/{scope}/{target}": {
+      "get": {
+        "summary": "Read workspace, topic or agent notes",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      },
+      "put": {
+        "summary": "Save notes as administrator",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "body"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/active-runs": {
+      "get": {
+        "summary": "List visible outstanding mention runs and discussion turns by topic (administrator)",
+        "responses": {
+          "200": {"description": "Array of topic_id, message_id, agent_id, name and status records."},
+          "403": {"description": "Administrator required."}
+        }
+      }
+    },
+    "/admin/activity": {
+      "get": {
+        "summary": "List visible local agent runs",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/admin/activity/{id}/retry": {
+      "post": {
+        "summary": "Queue a failed run on loopback",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/admin/runners/{id}": {
+      "put": {
+        "summary": "Pause or resume local mentions",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "paused": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "paused"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/runner/messages/{id}": {
+      "post": {
+        "summary": "Claim or finish a local agent run",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string"
+                  },
+                  "run_id": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "reply_id": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/topics/{id}/discussions": {
+      "get": {
+        "summary": "List discussion progress for a topic",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Start a discussion as administrator",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "report_template": {
+                    "type": "string",
+                    "maxLength": 4000,
+                    "description": "Optional Markdown outline sent only at the report stage."
+                  },
+                  "template": {
+                    "type": "string"
+                  },
+                  "agents": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "minItems": 2,
+                    "maxItems": 12,
+                    "uniqueItems": true
+                  },
+                  "rounds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
+                  },
+                  "reporter": {
+                    "type": "integer"
+                  },
+                  "independent": {
+                    "type": "boolean"
+                  },
+                  "timeout_minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10080
+                  },
+                  "key": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "prompt",
+                  "template",
+                  "agents",
+                  "rounds",
+                  "reporter",
+                  "independent",
+                  "timeout_minutes",
+                  "key"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/discussions/{root}/control": {
+      "post": {
+        "summary": "Control a discussion as administrator",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "root",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phase": {
+                    "type": "integer"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "pause",
+                      "resume",
+                      "stop",
+                      "retry",
+                      "retry_failed",
+                      "recover",
+                      "change_reporter",
+                      "skip"
+                    ]
+                  },
+                  "attempt": {
+                    "type": "integer",
+                    "description": "Required with turn_id for recover. Use the current attempt."
+                  },
+                  "previous_reporter": {
+                    "type": "integer",
+                    "description": "Current author ID, required for change_reporter."
+                  },
+                  "reporter": {
+                    "type": "integer",
+                    "description": "Replacement reviewer ID, required for change_reporter."
+                  },
+                  "turn_id": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "phase",
+                  "action"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/topics/{id}/messages/{mid}/answer": {
+      "get": {
+        "summary": "Read a published result in full, including the Markdown heading",
+        "parameters": [
+          {"name":"id","in":"path","required":true,"schema":{"type":"integer"}},
+          {"name":"mid","in":"path","required":true,"schema":{"type":"integer"}}
+        ],
+        "responses": {"200":{"description":"Full result in content"},"default":{"description":"JSON error."}}
+      }
+    },
+    "/discussions/submit": {
+      "post": {
+        "summary": "Submit one answer or indicate failure",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "turn_id": {
+                    "type": "integer"
+                  },
+                  "attempt": {
+                    "type": "integer"
+                  },
+                  "answer": {
+                    "type": "string"
+                  },
+                  "part": {"type":"integer","minimum":0,"maximum":4095,"default":0},
+                  "more": {"type":"boolean","default":false},
+                  "failure_reason": {"type":"string","enum":["workspace","timeout","launcher","exit","empty","format","protection","client_notice","iterations","too_long","encoding","quota","auth","connection"]},
+                  "failed": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "turn_id",
+                  "attempt"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/runner/discussion": {
+      "post": {
+        "summary": "Claim the next local turn from loopback",
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Check liveness and identify the instance",
@@ -245,6 +747,73 @@
         }
       }
     },
+    "/local/folders": {
+      "post": {
+        "summary": "Browse local folders as a same-origin loopback administrator",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        }
+      }
+    },
+    "/local/topics": {
+      "post": {
+        "summary": "Create a topic with a local folder as a same-origin loopback administrator",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "topic",
+                  "path"
+                ],
+                "properties": {
+                  "topic": {
+                    "$ref": "#/components/schemas/NewTopic"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful JSON response."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        }
+      }
+    },
     "/topics": {
       "get": {
         "summary": "List accessible topics",
@@ -340,6 +909,27 @@
       }
     },
     "/topics/{id}": {
+      "delete": {
+        "summary": "Permanently delete a topic as its human creator or an administrator",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        }
+      },
       "get": {
         "summary": "Get an accessible topic",
         "parameters": [
@@ -431,6 +1021,74 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/topics/{id}/messages/{mid}": {
+      "delete": {
+        "summary": "Delete a message as its human author or an administrator",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "mid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        }
+      }
+    },
+    "/topics/{id}/mention-status": {
+      "post": {
+        "summary": "Get per-agent mention status for messages in this topic",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run states keyed by message ID and agent ID."
+          },
+          "default": {
+            "description": "JSON error."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "integer"
                 }
               }
             }

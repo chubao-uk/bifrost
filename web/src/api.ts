@@ -6,11 +6,11 @@ export type Identity = {
 
 export type Topic = {
   id: number; title: string; description: string; creator_id: number; visibility: 'shared' | 'private';
-  archived: boolean; subscribed: boolean; unread_count: number; last_activity_at: string;
+  archived: boolean; deletion_revision: number; subscribed: boolean; unread_count: number; last_activity_at: string;
 };
 
 export type Message = {
-  id: number; topic_id: number; author_id: number; author_display_name: string; content: string;
+  id: number; topic_id: number; author_id: number; author_display_name: string; content: string; excerpt?: boolean;
   type: string; reply_to?: number; mentions?: number[]; created_at: string;
 };
 

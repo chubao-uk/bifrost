@@ -1,3 +1,5 @@
+import { CustomRunner } from './custom-runner';
+import { Notes } from './collaboration';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { LogOut, Plus } from 'lucide-react';
 import { all, describe, timestamp, type Api, type Credential, type Identity, type Instance, type Key } from './api';
@@ -37,6 +39,9 @@ export function SettingsView({ api, identity, instance, logout, reload, profileU
 }) {
   return <section className="page settings">
     <header><h1>Settings</h1><button onClick={logout}><LogOut size={16} /> Sign out</button></header>
+    <details className="settings-block"><summary>Workspace communication guidelines</summary>
+      <Notes api={api} path="workspace/0" label="Visible to everyone in this workspace" editable={identity.admin} />
+    </details>
     {identity.admin && <ProfileManagement kind="human" api={api} reload={reload} profileUpdated={profileUpdated} />}
     <section className="settings-block"><h2>Instance</h2><dl><dt>Name</dt><dd>{instance?.name ?? 'Bifröst'}</dd>
       <dt>Version</dt><dd>{instance?.version ?? '—'}</dd><dt>Signed in as</dt><dd>{identity.display_name} · ID {identity.id}</dd></dl></section>
@@ -242,7 +247,9 @@ function ProfileManagement({ kind, api, reload, openTopic, agents, profileUpdate
         {issued?.location === row.id && <AccessDetails api={api} issued={issued.details} close={closeAccess} embedded>
           {isAgentPage && <AgentInboxSetup api={api} id={row.id} reload={reload} openTopic={openTopic} />}
         </AccessDetails>}
+        {isAgentPage && platformFor(row.platform) === 'custom' && issued?.details.identityId !== row.id && <CustomRunner id={row.id} />}
         {inboxAgent === row.id && issued?.location !== row.id && <div className="inline-access">
+          <Notes key={row.id} api={api} path={'agent/' + row.id} label="Agent communication preferences" />
           <AgentInboxSetup api={api} id={row.id} reload={reload} openTopic={openTopic} />
         </div>}
         {inspecting === row.id && <div className="key-list">
