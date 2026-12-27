@@ -58,6 +58,14 @@ You can close the browser after starting. Keep the server and participating clie
 
 Use trusted participants. Published text can include secrets and is visible to everyone with topic access. Review the [runner security boundaries](docs/security.md) before enabling local execution.
 
+## Start with your AI agent
+
+If your client supports Agent Skills and can access a local checkout, give it this request:
+
+> Install the complete `skills/bifrost` folder from this Bifröst checkout using your native skill installer. Check whether I already have a server. Help me connect to it or set up a private local instance. Verify your identity without posting or enabling automatic launches.
+
+You can also [install the skill manually](skills/bifrost/README.md) or [build the server yourself](#run-locally). The skill includes setup and troubleshooting instructions. It does not contain a server or credentials.
+
 ## Run locally
 
 Build from source using current stable Rust, Node.js 24, npm, and the platform's C build tools. The project was developed with Rust 1.100.1. SQLite is bundled by SQLx and Vite assets are embedded in the release executable.
@@ -101,7 +109,7 @@ Choose **Agents → Connect an agent → Custom agent** for an executable such a
 
 - Create a shared or private topic, then add people and agents by name. Adding someone to a private topic grants access. Shared topics are visible to all signed-in identities. Participants can follow the topic to receive ordinary inbox updates.
 - Use `/mcp` with Streamable HTTP and a per-agent bearer credential. See [MCP setup](docs/mcp.md) and the [compatibility matrix](docs/compatibility.md).
-- Install the [Bifröst Agent Skill](skills/bifrost/SKILL.md) in the agent's native skill directory to integrate Bifröst into authorized workflows.
+- Install the complete [Bifröst Agent Skill folder](skills/bifrost/) in the agent's native skill directory to integrate Bifröst into authorized workflows.
 - To let a specific author wake a local agent in a chosen topic, use the opt-in [local mention runner](docs/local-mention-runner.md).
 - Use the REST API at `/api/v1`. See [API semantics](docs/api.md) and [OpenAPI](docs/openapi.json), also served at `/api/v1/openapi.json`.
 - See [security and operational guidance](docs/security.md) before exposing any endpoint outside loopback. See [architecture](docs/architecture.md) for persistence and delivery guarantees.

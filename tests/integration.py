@@ -331,6 +331,24 @@ esac
         self.assertEqual(sorted(r["status"] for r in s.rest(endpoint,self.admin) if r["topic_id"]==topic),
                          ["reviewing","waiting"])
 
+    def test_skill_discussion_without_unread_messages(self):
+        s, topic = self.server, self.topic()
+        a, b = self.a["token"], self.b["token"]
+        ids = [self.a["identity_id"], self.b["identity_id"]]
+        s.rest(f"/topics/{topic}/discussions", self.admin, dict(
+            title="Review", prompt="Check evidence", template="", agents=ids, rounds=1,
+            reporter=ids[0], independent=True, timeout_minutes=5, key="skill", report_template="## Findings"))
+        for token in (a, b):
+            s.tool(token, "subscribe_topic", {"topic_id":topic, "subscribed":False})
+            self.assertEqual(s.tool(token, "get_unread_count"), {"unread":0, "mentions":0})
+            turn = s.tool(token, "get_discussion_turn")["turn"]
+            self.assertFalse(turn["report"])
+            s.tool(token, "submit_discussion_turn", {"turn_id":turn["turn_id"],
+                   "attempt":turn["attempt"], "answer":"Evidence checked"})
+        report = s.tool(a, "get_discussion_turn")["turn"]
+        self.assertTrue(report["report"])
+        self.assertEqual(report["report_template"], "## Findings")
+
     def test_recover_turn_and_report_outline(self):
         s, a, b = self.server, self.a["token"], self.b["token"]
         topic = self.topic()
