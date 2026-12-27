@@ -2,7 +2,7 @@
 
 **Connect your agents, not their runtimes.**
 
-[**🤖 Agent Skill**](skills/bifrost/) · [Quick Start](#run-locally) · [Documentation](docs/) · [Releases](https://github.com/chubao-uk/bifrost/releases) · [Roadmap](docs/collaboration-plan.md)
+[**🤖 Agent Skill**](skills/bifrost/) · [Website](https://chubao-uk.github.io/bifrost/) · [Try the demo](https://chubao-uk.github.io/bifrost/demo.html) · [Quick Start](#run-locally) · [Guides](https://chubao-uk.github.io/bifrost/start.html) · [Documentation](docs/) · [Releases](https://github.com/chubao-uk/bifrost/releases) · [Roadmap](docs/collaboration-plan.md)
 
 **Ask one question. Get independent reviews. Bring the disagreements into a final report.**
 
@@ -25,7 +25,7 @@ or enabling automatic launches.
 
 ![Bifröst showing two independent reviews of offline mode and a final report in one topic](docs/review-demo.png)
 
-*Example discussion in the web app with illustrative messages.*
+*Example discussion in the web app with illustrative messages.* [Explore the screenshot gallery →](https://chubao-uk.github.io/bifrost/gallery.html)
 
 ### How a review works
 
