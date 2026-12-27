@@ -426,6 +426,42 @@ try {
   await fresh.getByLabel('Password or access token').fill(password);
   await fresh.getByRole('button', { name: 'Sign in' }).click();
   await fresh.getByRole('button', { name: 'Settings', exact: true }).waitFor();
+  // Complete a real discussion on the disposable server before opening a draft.
+  async function post(path, data, credential = admin) {
+    const response = await settings.request.post(url + '/api/v1' + path, {
+      headers:{Authorization:'Bearer ' + credential}, data
+    });
+    assert.ok(response.ok(), path + ' returned ' + response.status());
+    return response.status() === 204 ? null : response.json();
+  }
+  const reviewers = await Promise.all(['One','Two'].map(name =>
+    post('/admin/identities', {display_name:'Reviewer ' + name,kind:'agent'})));
+  const review = await post('/topics', {title:'Follow-up example'});
+  const reviewPath = '/topics/' + review.id;
+  for (const reviewer of reviewers) {
+    await post(reviewPath + '/subscribe', {subscribed:true}, reviewer.token);
+  }
+  const ids = reviewers.map(r=>r.identity_id);
+  await post(reviewPath + '/discussions', {title:'Example',prompt:'Check',template:'',
+    agents:ids,rounds:1,reporter:ids[0],independent:true,timeout_minutes:5,key:'example'});
+  for (const {token:credential} of [...reviewers, reviewers[0]]) {
+    const {turn} = await post('/runner/discussion', {}, credential);
+    await post('/discussions/submit', {turn_id:turn.turn_id,attempt:turn.attempt,
+      answer:turn.report ? '結論🔍'.repeat(900) : 'Review'},credential);
+  }
+  await settings.setViewportSize({width:1366,height:850});
+  await settings.reload();
+  await settings.getByRole('navigation',{name:'Topics'}).getByRole('button',{name:/Follow-up example/}).click();
+  await settings.getByRole('button',{name:'Discussion history'}).click();
+  await discussions.getByRole('button',{name:'Continue from report'}).click();
+  const draft = await discussions.getByLabel('Question and evidence').inputValue();
+  assert.match(draft,/excerpt.*[\s\S]*結論🔍/);
+  assert.ok(Buffer.byteLength(draft)<6000 && !draft.includes('�'));
+  assert.equal(await discussions.locator('fieldset input:checked').count(),2);
+  await discussions.getByRole('button',{name:'Close'}).click();
+  const history = await settings.request.get(url + '/api/v1' + reviewPath + '/discussions',
+    {headers:{Authorization:'Bearer ' + admin}});
+  assert.equal((await history.json()).length,1);
   assert.deepEqual(errors, []);
   console.log('Browser acceptance, guided agent setup, and first-run password setup passed.');
 } finally {
