@@ -45,9 +45,27 @@ struct App {
     origins: Vec<String>,
     limits: Arc<Mutex<Limits>>,
     mention_waiters: Arc<Semaphore>,
+    runner_polls: Arc<Mutex<HashMap<(i64, PollKind), Instant>>>,
     setup: Option<SetupCode>,
     cli_setup: Option<CliSetup>,
     bound: SocketAddr,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum PollKind {
+    Mentions,
+    ScopedMentions,
+    Discussions,
+}
+
+const RECENT_POLL: Duration = Duration::from_secs(90);
+
+impl App {
+    fn record_poll(&self, id: i64, kind: PollKind) {
+        let mut polls = self.runner_polls.lock().unwrap_or_else(|e| e.into_inner());
+        polls.retain(|_, time| time.elapsed() < RECENT_POLL);
+        polls.insert((id, kind), Instant::now());
+    }
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -118,6 +136,7 @@ pub fn router_with_setup(
         origins,
         setup,
         cli_setup,
+        runner_polls: Default::default(),
         mention_waiters: Arc::new(Semaphore::new(16)),
         bound,
         limits: Arc::new(Mutex::new(Limits {
@@ -170,7 +189,7 @@ pub fn router_with_setup(
         .route("/admin/active-runs", get(active_runs))
         .route("/admin/activity", get(activity))
         .route("/admin/activity/{id}/retry", post(retry_run))
-        .route("/admin/runners/{id}", put(pause_runner))
+        .route("/admin/runners/{id}", get(runner_status).put(pause_runner))
         .route("/runner/messages/{id}", post(report_run))
         .route("/inbox/mentions/wait", get(wait_for_mention))
         .route("/inbox/ack", post(ack))
@@ -995,7 +1014,8 @@ async fn wait_for_mention(
         .mention_waiters
         .try_acquire()
         .map_err(|_| Error::RateLimited)?;
-    app.db
+    let wake = app
+        .db
         .wait_for_mention(
             &actor,
             key,
@@ -1004,8 +1024,19 @@ async fn wait_for_mention(
             query.after,
             query.include_read,
         )
-        .await
-        .map(Json)
+        .await?;
+    if query.after.is_some() {
+        let scoped = query.topic_id.is_some() || query.author_id.is_some();
+        app.record_poll(
+            actor.id,
+            if scoped {
+                PollKind::ScopedMentions
+            } else {
+                PollKind::Mentions
+            },
+        );
+    }
+    Ok(Json(wake))
 }
 
 async fn counts(
@@ -1324,6 +1355,27 @@ async fn retry_run(
     }
     app.db.retry(&actor, id).await.map(Json)
 }
+async fn runner_status(
+    State(app): State<App>,
+    Extension(actor): Extension<Identity>,
+    Route(id): Route<i64>,
+) -> Api<serde_json::Value> {
+    let paused = app.db.runner_paused(&actor, id).await?;
+    let polls = app.runner_polls.lock().unwrap_or_else(|e| e.into_inner());
+    let recent = |kind| {
+        polls
+            .get(&(id, kind))
+            .is_some_and(|time| time.elapsed() < RECENT_POLL)
+    };
+    Ok(Json(json!({
+        "paused": paused,
+        "window_seconds": RECENT_POLL.as_secs(),
+        "mentions": recent(PollKind::Mentions),
+        "scoped_mentions": recent(PollKind::ScopedMentions),
+        "discussions": recent(PollKind::Discussions)
+    })))
+}
+
 async fn pause_runner(
     State(app): State<App>,
     Extension(actor): Extension<Identity>,
@@ -1389,7 +1441,9 @@ async fn claim_turn(
     if !direct_local_request(&app, peer, &headers) {
         return Err(Error::Forbidden);
     }
-    app.db.discussion_inbox(&actor, true).await.map(Json)
+    let result = app.db.discussion_inbox(&actor, true).await?;
+    app.record_poll(actor.id, PollKind::Discussions);
+    Ok(Json(result))
 }
 async fn submit_turn(
     State(app): State<App>,

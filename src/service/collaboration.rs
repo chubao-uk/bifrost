@@ -116,6 +116,18 @@ impl Service {
         Ok(page)
     }
 
+    pub(crate) async fn runner_paused(&self, actor: &Identity, agent: i64) -> Result<bool> {
+        admin(actor)?;
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM paused_runners WHERE agent_id=i.id)
+            FROM identities i WHERE i.id=? AND i.kind='agent' AND i.removed_at IS NULL",
+        )
+        .bind(agent)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(Error::NotFound)
+    }
+
     pub(crate) async fn pause(&self, actor: &Identity, agent: i64, paused: bool) -> Result<Value> {
         admin(actor)?;
         let query = if paused {

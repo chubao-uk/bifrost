@@ -1013,6 +1013,31 @@ for name in ["nested/.env","nested/.env.local","nested/.ENV.production","alias"]
                              check=True, timeout=6, capture_output=True, text=True)
         self.assertIn(f"\n{second_topic} {second}\n", run.stdout)
 
+    def test_runner_poll_diagnostics(self):
+        s, a, b = self.server, self.a["token"], self.b["token"]
+        agent = self.b["identity_id"]
+        path = f"/admin/runners/{agent}"
+        wait = f"/inbox/mentions/wait?recipient_id={agent}"
+        s.rest(path, b, status=403)
+        s.rest(wait, a, status=403)
+        s.rest(wait, b)
+        s.tool(b, "get_discussion_turn")
+        idle = dict(mentions=False, scoped_mentions=False, discussions=False,
+                    paused=False, window_seconds=90)
+        self.assertEqual(s.rest(path, self.admin), idle)
+        topic = self.topic()
+        self.post(topic, "Review", a, mentions=[agent])
+        s.rest(wait + f"&after=0&topic_id={topic}", b)
+        self.assertEqual(s.rest(path, self.admin), dict(idle, scoped_mentions=True))
+        s.rest(wait + "&after=0", b)
+        s.rest("/runner/discussion", b, {})
+        s.rest(path, self.admin, {"paused": True}, "PUT")
+        self.assertEqual(s.rest(path, self.admin), dict(idle, paused=True, mentions=True,
+                         scoped_mentions=True, discussions=True))
+        s.stop()
+        s.start()
+        self.assertEqual(s.rest(path, self.admin), dict(idle, paused=True))
+
     def test_activity_retry_pause_context_and_attention(self):
         server = self.server
         a, b = self.a["token"], self.b["token"]

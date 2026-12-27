@@ -173,6 +173,27 @@
       }
     },
     "/admin/runners/{id}": {
+      "get": {
+        "summary": "Inspect recent local runner checks and pause state (administrator)",
+        "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}],
+        "responses": {
+          "200": {
+            "description": "Successful local polls in the observation window. No CLI launch or model call.",
+            "content": {"application/json":{"schema":{
+              "type":"object",
+              "required":["paused","window_seconds","mentions","scoped_mentions","discussions"],
+              "properties":{
+                "paused":{"type":"boolean"},
+                "window_seconds":{"type":"integer"},
+                "mentions":{"type":"boolean"},
+                "scoped_mentions":{"type":"boolean"},
+                "discussions":{"type":"boolean"}
+              }
+            }}}
+          },
+          "default":{"description":"JSON error."}
+        }
+      },
       "put": {
         "summary": "Pause or resume local mentions",
         "responses": {
