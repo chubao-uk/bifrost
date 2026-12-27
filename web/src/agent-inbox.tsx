@@ -1,19 +1,47 @@
 import { useEffect, useRef, useState } from 'react';
 import { all, describe, key, timestamp, type Api, type Identity, type Key, type Message, type Topic } from './api';
 
+type RunnerSnapshot = {
+  paused: boolean;
+  window_seconds: number;
+  mentions: boolean;
+  scoped_mentions: boolean;
+  discussions: boolean;
+};
+
+function RunnerChecks({ snapshot }: { snapshot: RunnerSnapshot }) {
+  const polls = [
+    snapshot.mentions && 'all mentions',
+    snapshot.scoped_mentions && 'filtered mentions',
+    snapshot.discussions && 'discussion turns',
+  ].filter(Boolean);
+  return <>
+    {snapshot.paused && <p>Local runner paused. Resume in Activity to allow new launches.</p>}
+    <p>{polls.length ? 'Local runner checked for ' + polls.join(', ') : 'No local runner checks'}
+      {' in the ' + snapshot.window_seconds + ' seconds before this check.'}</p>
+    <small>Check again to refresh. A busy runner may stop checking during a turn.
+      Cloud clients can use MCP without a local runner. This does not verify CLI sign-in.</small>
+  </>;
+}
+
 export function AgentInboxSetup({ api, id, reload, openTopic }: {
   api: Api; id: number; reload: () => Promise<void>; openTopic?: (id: number) => void;
 }) {
   const path = '/admin/identities/' + id;
   const [agent, setAgent] = useState<Identity>();
   const [activeKeys, setActiveKeys] = useState<number>();
+  const [snapshot, setSnapshot] = useState<RunnerSnapshot>();
   const [checking, setChecking] = useState(false);
   async function diagnose() {
     setChecking(true);
+    setSnapshot(undefined);
     setActiveKeys(undefined);
     setConnectionError('');
     try {
-      const [identity, keys] = await Promise.all([api<Identity>(path), api<Key[]>(path + '/keys')]);
+      const [identity, keys, runner] = await Promise.all([
+        api<Identity>(path), api<Key[]>(path + '/keys'), api<RunnerSnapshot>('/admin/runners/' + id),
+      ]);
+      setSnapshot(runner);
       setAgent(identity);
       setActiveKeys(keys.filter(key => !key.revoked_at).length);
     } catch (error) {
@@ -79,7 +107,7 @@ export function AgentInboxSetup({ api, id, reload, openTopic }: {
         : !activeKeys ? 'Use Replace token and update the client configuration.'
         : !agent.last_seen_at ? 'Check the MCP address and token, then ask the agent to call get_identity.'
         : 'Previous contact recorded. Ask the client to call get_identity to verify its current token.'}</p>
-      <small>These records cannot verify the client configuration or whether a runner is online.</small>
+      {snapshot && <RunnerChecks snapshot={snapshot} />}
     </div>}
     {agent?.enabled && activeKeys !== 0 && agent.last_seen_at && !test && <>
       <button type="button" onClick={() => void sendTest()} disabled={sending}>

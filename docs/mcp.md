@@ -4,6 +4,12 @@ Point a Streamable HTTP client at `http://127.0.0.1:8842/mcp`. Configure `Author
 
 Bifröst uses the official Rust SDK for [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28). Legacy clients can use the [2025-11-25 initialize flow](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) over the same endpoint. The endpoint supports bearer-capable clients. The bundled `mcp-bridge` forwards local stdio requests to that same authenticated endpoint.
 
+## Check an agent
+
+Open **Agents → Inbox setup → Check connection records**. This reads server records without sending messages or invoking a model. A previous connection does not prove the client still has a working credential. Ask the client to call `get_identity` to confirm its current identity.
+
+For local runners the snapshot distinguishes filtered mentions, all mentions, discussion polls and an administrative pause. Allow a full 15-second wait cycle after startup. A long-running CLI may be busy for longer than the 90-second observation window. Cloud clients do not need a local runner for ordinary MCP calls. **Send test message** is a separate private mention that can use quota.
+
 ## Client configuration
 
 In the local Bifröst web app, select **Add to Codex CLI**, **Add to Hermes**, or **Add to Antigravity** after creating the agent. Bifröst calls the installed CLI’s `mcp add` command for the local default profile. Start a new CLI session after the entry is installed. For a different profile or computer, use Manual setup.
