@@ -1,5 +1,7 @@
 """Measure a local release executable without reading existing user data."""
 import concurrent.futures
+import contextlib
+import sqlite3
 import json
 from pathlib import Path
 import platform
@@ -49,6 +51,7 @@ with tempfile.TemporaryDirectory() as directory:
         cpu = max(0, last_cpu - first_cpu) / (time.monotonic() - start_at) * 100
 
         reader = instance.register(admin, "benchmark-reader")["token"]
+        author = instance.tool(reader, "get_identity")["id"]
         other = [instance.register(admin, f"writer-{index}")["token"] for index in range(8)]
         topic = instance.tool(reader, "create_topic", {"title": "Benchmark topic"})["id"]
         route = f"/topics/{topic}/messages"
@@ -69,7 +72,28 @@ with tempfile.TemporaryDirectory() as directory:
         instance.cli("backup", root / "after.sqlite")
         latest = instance.rest(route + "?limit=1", reader)["items"][0]["id"]
         assert latest == 1000
+    # Populate only the stopped, disposable instance. Keep FTS triggers enabled.
+    # Seed time is not a measure of API write throughput.
+    history = {}
+    for size in (10_000, 100_000):
+        with contextlib.closing(sqlite3.connect(root / "data" / "bifrost.db")) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            first = db.execute("SELECT count(*) FROM messages").fetchone()[0] + 1
+            with db:
+                db.executemany("INSERT INTO messages(topic_id,author_id,type,content) VALUES(?,?,'message',?)",
+                               ((topic, author, f"record {i} marker{i % 1000} " + "alpha beta " * 20)
+                                for i in range(first, size + 1)))
+        with instance.running():
+            def search():
+                page = instance.rest("/search?q=marker9&limit=5", reader)
+                assert len(page["items"]) == 5
+            history[size] = {
+                "search": latency(search, 40),
+                "latest_page": latency(lambda: instance.rest(route + "?limit=5", reader), 40),
+                "unread_count": latency(lambda: instance.tool(reader, "get_unread_count"), 40),
+            }
     print(json.dumps({
+        "history": history,
         "platform": platform.system() + " " + platform.machine(),
         "binary_bytes": BINARY.stat().st_size,
         "idle_max_rss_kib": max(first_rss, last_rss),
