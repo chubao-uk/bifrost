@@ -349,6 +349,43 @@ esac
         self.assertTrue(report["report"])
         self.assertEqual(report["report_template"], "## Findings")
 
+    def test_concurrent_claim_and_report_replay_after_crash(self):
+        server, topic = self.server, self.topic()
+        a, b = self.a["token"], self.b["token"]
+        ids = [self.a["identity_id"], self.b["identity_id"]]
+        path = f"/topics/{topic}"
+        server.rest(path + "/discussions", self.admin, dict(
+            title="Crash recovery", prompt="Compare", template="", agents=ids, rounds=1,
+            reporter=ids[0], independent=True, timeout_minutes=5, key="crash"))
+
+        def claim(token):
+            return server.rest("/runner/discussion", token, {})["turn"]
+
+        def submit(token, turn, answer):
+            return server.rest("/discussions/submit", token, dict(
+                turn_id=turn["turn_id"], attempt=turn["attempt"], answer=answer))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            claims = list(filter(None, pool.map(claim, [a] * 4)))
+            self.assertEqual(len(claims), 1)
+            submit(a, claims[0], "Review A")
+            submit(b, claim(b), "Review B")
+            report = claim(a)
+            self.assertTrue(report["report"])
+            submit(a, report, "Unique conclusion")
+            # Simulate losing the acknowledgement after the server committed.
+            server.process.kill()
+            server.process.wait(timeout=10)
+            server.stop()
+            server.start()
+            list(pool.map(lambda _: submit(a, report, "Unique conclusion"), range(4)))
+
+        self.assertIsNone(claim(a))
+        self.assertEqual(server.rest(path + "/discussions", a)[0]["status"], "completed")
+        messages = server.rest(path + "/messages", b)["items"]
+        self.assertEqual(len(messages), 4)
+        self.assertEqual(sum("Unique conclusion" in m["content"] for m in messages), 1)
+
     def test_recover_turn_and_report_outline(self):
         s, a, b = self.server, self.a["token"], self.b["token"]
         topic = self.topic()
