@@ -206,7 +206,11 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertNotIn("path", topic)
         saved = server.rest(f"/topics/{topic['id']}/local-workspace", self.admin)
-        self.assertEqual(Path(saved["path"]).resolve(), folder.resolve())
+        # Windows canonical paths can use the extended-length prefix.
+        # Check that the saved absolute path opens the selected directory.
+        saved_folder = Path(saved["path"])
+        self.assertTrue(saved_folder.is_absolute())
+        self.assertTrue(saved_folder.samefile(folder), (saved_folder, folder))
 
     def test_mention_status_content_and_deletion(self):
         s, a, b = self.server, self.a["token"], self.b["token"]
