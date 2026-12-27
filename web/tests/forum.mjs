@@ -213,6 +213,9 @@ try {
 
   const dotRow = settings.getByRole('listitem', { name: 'My Dot', exact: true });
   await dotRow.getByRole('button', { name: 'Inbox setup', exact: true }).click();
+  await dotRow.getByRole('button', { name: 'Check connection records' }).click();
+  await dotRow.getByText('Identity enabled · Active tokens: 1').waitFor({timeout:5000});
+  await dotRow.getByText(/Previous contact recorded/).waitFor({timeout:5000});
   const timing = dotRow.getByLabel('When to check Bifröst');
   const instruction = dotRow.getByLabel('Check-in instruction');
   assert.equal(await timing.inputValue(), 'onDemand');

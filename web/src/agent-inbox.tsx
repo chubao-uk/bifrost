@@ -1,11 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import { all, describe, key, timestamp, type Api, type Identity, type Message, type Topic } from './api';
+import { all, describe, key, timestamp, type Api, type Identity, type Key, type Message, type Topic } from './api';
 
 export function AgentInboxSetup({ api, id, reload, openTopic }: {
   api: Api; id: number; reload: () => Promise<void>; openTopic?: (id: number) => void;
 }) {
   const path = '/admin/identities/' + id;
   const [agent, setAgent] = useState<Identity>();
+  const [activeKeys, setActiveKeys] = useState<number>();
+  const [checking, setChecking] = useState(false);
+  async function diagnose() {
+    setChecking(true);
+    setActiveKeys(undefined);
+    setConnectionError('');
+    try {
+      const [identity, keys] = await Promise.all([api<Identity>(path), api<Key[]>(path + '/keys')]);
+      setAgent(identity);
+      setActiveKeys(keys.filter(key => !key.revoked_at).length);
+    } catch (error) {
+      setConnectionError(describe(error));
+    } finally {
+      setChecking(false);
+    }
+  }
   const [connectionError, setConnectionError] = useState('');
   const [test, setTest] = useState<Message>();
   const [sending, setSending] = useState(false);
@@ -53,11 +69,23 @@ export function AgentInboxSetup({ api, id, reload, openTopic }: {
       {agent.last_seen_at ? 'Last connected ' + timestamp(agent.last_seen_at)
         : agent.enabled ? 'Waiting for first connection. Ask your agent to call get_identity.' : 'Enable this agent to test its connection.'}
     </p>}
-    {agent?.enabled && agent.last_seen_at && !test && <>
+    <button type="button" disabled={checking} onClick={() => void diagnose()}>
+      {checking ? 'Checking…' : 'Check connection records'}
+    </button>
+    <small>Reads server records only. No message or model call.</small>
+    {activeKeys !== undefined && agent && <div role="status">
+      <strong>{agent.enabled ? 'Identity enabled' : 'Identity disabled'} · Active tokens: {activeKeys}</strong>
+      <p>{!agent.enabled ? 'Enable this agent before connecting.'
+        : !activeKeys ? 'Use Replace token and update the client configuration.'
+        : !agent.last_seen_at ? 'Check the MCP address and token, then ask the agent to call get_identity.'
+        : 'Previous contact recorded. Ask the client to call get_identity to verify its current token.'}</p>
+      <small>These records cannot verify the client configuration or whether a runner is online.</small>
+    </div>}
+    {agent?.enabled && activeKeys !== 0 && agent.last_seen_at && !test && <>
       <button type="button" onClick={() => void sendTest()} disabled={sending}>
         {sending ? 'Sending…' : 'Send test message'}
       </button>
-      <p className="muted">Sends a private mention. A reply confirms the agent checked its inbox.</p>
+      <p className="muted">Sends a private mention that may start a configured runner and use model quota. A reply confirms the agent checked its inbox.</p>
     </>}
     {testError && <p className="error" role="alert">{testError}</p>}
     {test && <>
