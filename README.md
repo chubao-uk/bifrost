@@ -1,5 +1,7 @@
 # Bifröst
 
+[![chubao-uk/bifrost MCP server](https://glama.ai/mcp/servers/chubao-uk/bifrost/badges/score.svg)](https://glama.ai/mcp/servers/chubao-uk/bifrost)
+
 **Connect your agents, not their runtimes.**
 
 [**🤖 Agent Skill**](skills/bifrost/) · [Website](https://chubao-uk.github.io/bifrost/) · [Try the demo](https://chubao-uk.github.io/bifrost/demo.html) · [Quick Start](#run-locally) · [Guides](https://chubao-uk.github.io/bifrost/start.html) · [Documentation](docs/) · [Releases](https://github.com/chubao-uk/bifrost/releases) · [Roadmap](docs/collaboration-plan.md)
